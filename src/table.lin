@@ -1,0 +1,769 @@
+//! Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignment and multiple border styles.
+
+import std.strings
+
+/// Horizontal cell alignment within a table column or padded text span.
+pub enum Align {
+	Left
+	Center
+	Right
+}
+
+/// Built-in table border and layout presets.
+pub enum Style {
+	Ascii
+	Rounded
+	Sharp
+	Heavy
+	Markdown
+	Compact
+}
+
+struct BorderChars {
+	topLeft: String
+	topMid: String
+	topRight: String
+	midLeft: String
+	midMid: String
+	midRight: String
+	botLeft: String
+	botMid: String
+	botRight: String
+	horiz: String
+	vert: String
+}
+
+fun BorderForStyle(style: Style) -> BorderChars {
+	match style {
+		.Ascii => BorderChars{
+			topLeft: "+"
+			topMid: "+"
+			topRight: "+"
+			midLeft: "+"
+			midMid: "+"
+			midRight: "+"
+			botLeft: "+"
+			botMid: "+"
+			botRight: "+"
+			horiz: "-"
+			vert: "|"
+		}
+		.Rounded => BorderChars{
+			topLeft: "╭"
+			topMid: "┬"
+			topRight: "╮"
+			midLeft: "├"
+			midMid: "┼"
+			midRight: "┤"
+			botLeft: "╰"
+			botMid: "┴"
+			botRight: "╯"
+			horiz: "─"
+			vert: "│"
+		}
+		.Sharp => BorderChars{
+			topLeft: "┌"
+			topMid: "┬"
+			topRight: "┐"
+			midLeft: "├"
+			midMid: "┼"
+			midRight: "┤"
+			botLeft: "└"
+			botMid: "┴"
+			botRight: "┘"
+			horiz: "─"
+			vert: "│"
+		}
+		.Heavy => BorderChars{
+			topLeft: "┏"
+			topMid: "┳"
+			topRight: "┓"
+			midLeft: "┣"
+			midMid: "╋"
+			midRight: "┫"
+			botLeft: "┗"
+			botMid: "┻"
+			botRight: "┛"
+			horiz: "━"
+			vert: "┃"
+		}
+		.Markdown | .Compact => BorderChars{
+			topLeft: ""
+			topMid: ""
+			topRight: ""
+			midLeft: ""
+			midMid: ""
+			midRight: ""
+			botLeft: ""
+			botMid: ""
+			botRight: ""
+			horiz: "-"
+			vert: "|"
+		}
+	}
+}
+
+/// If an ANSI CSI (`ESC [`) or OSC (`ESC ]`) escape sequence starts at byte `idx`,
+/// returns the byte index immediately following the sequence; otherwise returns `idx`.
+fun ConsumeAnsiAt(s: String, idx: I64) -> I64 {
+	let n = s.Len()
+	if idx + 1 >= n || s.ByteAt(idx) != 0x1B as U8 { return idx }
+	let next = s.ByteAt(idx + 1)
+	if next == b'[' {
+		var j = idx + 2
+		for j < n {
+			let b = s.ByteAt(j)
+			j += 1
+			if b >= 0x40 as U8 && b <= 0x7E as U8 { break }
+		}
+		return j
+	}
+	if next == b']' {
+		var j = idx + 2
+		for j < n {
+			let b = s.ByteAt(j)
+			if b == 0x07 as U8 {
+				j += 1
+				break
+			}
+			if b == 0x1B as U8 && j + 1 < n && s.ByteAt(j + 1) == b'\\' {
+				j += 2
+				break
+			}
+			j += 1
+		}
+		return j
+	}
+	idx
+}
+
+fun IsSgrSequence(seq: String) -> Bool {
+	seq.Len() >= 3 && seq.ByteAt(0) == 0x1B as U8 && seq.ByteAt(1) == b'[' && seq.ByteAt(seq.Len() - 1) == b'm'
+}
+
+fun IsAnsiReset(seq: String) -> Bool {
+	seq == "\x1B[0m" || seq == "\x1B[m" || seq == "\x1B[00m"
+}
+
+/// Decodes one UTF-8 scalar at byte offset `idx`, returning `.(codepoint, byteLen)`.
+/// Invalid or truncated byte sequences yield `(0xFFFD, 1)` without panicking.
+fun DecodeUtf8At(s: String, idx: I64) -> struct(I64, I64) {
+	let n = s.Len()
+	let b0 = s.ByteAt(idx)
+	if b0 < 0x80 as U8 { return .(b0 as I64, 1) }
+	if b0 >= 0xC2 as U8 && b0 <= 0xDF as U8 {
+		if idx + 1 >= n { return .(0xFFFD, 1) }
+		let b1 = s.ByteAt(idx + 1)
+		if b1 < 0x80 as U8 || b1 > 0xBF as U8 { return .(0xFFFD, 1) }
+		let cp = (b0 as I64 & 0x1F) << 6 | b1 as I64 & 0x3F
+		return .(cp, 2)
+	}
+	if b0 >= 0xE0 as U8 && b0 <= 0xEF as U8 {
+		if idx + 2 >= n { return .(0xFFFD, 1) }
+		let b1 = s.ByteAt(idx + 1)
+		let b2 = s.ByteAt(idx + 2)
+		if b0 == 0xE0 as U8 && (b1 < 0xA0 as U8 || b1 > 0xBF as U8) {
+			return .(0xFFFD, 1)
+		}
+		if b0 == 0xED as U8 && (b1 < 0x80 as U8 || b1 > 0x9F as U8) {
+			return .(0xFFFD, 1)
+		}
+		if b1 < 0x80 as U8 || b1 > 0xBF as U8 || b2 < 0x80 as U8 || b2 > 0xBF as U8 {
+			return .(0xFFFD, 1)
+		}
+		let cp = (b0 as I64 & 0x0F) << 12 | (b1 as I64 & 0x3F) << 6 | b2 as I64 & 0x3F
+		return .(cp, 3)
+	}
+	if b0 >= 0xF0 as U8 && b0 <= 0xF4 as U8 {
+		if idx + 3 >= n { return .(0xFFFD, 1) }
+		let b1 = s.ByteAt(idx + 1)
+		let b2 = s.ByteAt(idx + 2)
+		let b3 = s.ByteAt(idx + 3)
+		if b0 == 0xF0 as U8 && (b1 < 0x90 as U8 || b1 > 0xBF as U8) {
+			return .(0xFFFD, 1)
+		}
+		if b0 == 0xF4 as U8 && (b1 < 0x80 as U8 || b1 > 0x8F as U8) {
+			return .(0xFFFD, 1)
+		}
+		if b1 < 0x80 as U8 || b1 > 0xBF as U8 || b2 < 0x80 as U8 || b2 > 0xBF as U8 || b3 < 0x80 as U8 || b3 > 0xBF as U8 {
+			return .(0xFFFD, 1)
+		}
+		let cp = (b0 as I64 & 0x07) << 18 | (b1 as I64 & 0x3F) << 12 | (b2 as I64 & 0x3F) << 6 | b3 as I64 & 0x3F
+		return .(cp, 4)
+	}
+	.(0xFFFD, 1)
+}
+
+fun IsZeroWidthCodepoint(cp: I64) -> Bool {
+	if cp < 0x20 || cp >= 0x7F && cp < 0xA0 { return true }
+	if cp >= 0x0300 && cp <= 0x036F || cp >= 0x0483 && cp <= 0x0489 || cp >= 0x0591 && cp <= 0x05BD || cp == 0x05BF || cp >= 0x05C1 && cp <= 0x05C2 || cp >= 0x05C4 && cp <= 0x05C5 || cp == 0x05C7 || cp >= 0x0610 && cp <= 0x061A || cp >= 0x064B && cp <= 0x065F || cp == 0x0670 || cp >= 0x06D6 && cp <= 0x06DC || cp >= 0x06DF && cp <= 0x06E4 || cp >= 0x06E7 && cp <= 0x06E8 || cp >= 0x06EA && cp <= 0x06ED || cp == 0x0E31 || cp >= 0x0E34 && cp <= 0x0E3A || cp >= 0x0E47 && cp <= 0x0E4E || cp >= 0x1160 && cp <= 0x11FF || cp >= 0x1AB0 && cp <= 0x1AFF || cp >= 0x1DC0 && cp <= 0x1DFF || cp >= 0x200B && cp <= 0x200F || cp >= 0x202A && cp <= 0x202E || cp >= 0x2060 && cp <= 0x2064 || cp >= 0x2066 && cp <= 0x206F || cp >= 0x20D0 && cp <= 0x20FF || cp >= 0xFE00 && cp <= 0xFE0F || cp >= 0xFE20 && cp <= 0xFE2F || cp == 0xFEFF || cp >= 0xE0100 && cp <= 0xE01EF {
+		return true
+	}
+	false
+}
+
+fun IsWideCodepoint(cp: I64) -> Bool {
+	if cp < 0x1100 { return false }
+	if cp >= 0x1100 && cp <= 0x115F || cp >= 0x231A && cp <= 0x231B || cp >= 0x2329 && cp <= 0x232A || cp >= 0x23E9 && cp <= 0x23F3 || cp >= 0x23F8 && cp <= 0x23FA || cp >= 0x25FD && cp <= 0x25FE || cp >= 0x2614 && cp <= 0x2615 || cp >= 0x2648 && cp <= 0x2653 || cp == 0x267F || cp == 0x2693 || cp == 0x26A1 || cp >= 0x26AA && cp <= 0x26AB || cp >= 0x26BD && cp <= 0x26BE || cp >= 0x26C4 && cp <= 0x26C5 || cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA || cp >= 0x26F2 && cp <= 0x26F3 || cp == 0x26F5 || cp == 0x26FA || cp == 0x26FD || cp == 0x2705 || cp >= 0x270A && cp <= 0x270B || cp == 0x2728 || cp == 0x274C || cp == 0x274E || cp >= 0x2753 && cp <= 0x2755 || cp == 0x2757 || cp >= 0x2795 && cp <= 0x2797 || cp == 0x27B0 || cp == 0x27BF || cp >= 0x2B1B && cp <= 0x2B1C || cp == 0x2B50 || cp == 0x2B55 || cp >= 0x2E80 && cp <= 0x303E || cp >= 0x3040 && cp <= 0x3247 || cp >= 0x3250 && cp <= 0x4DBF || cp >= 0x4E00 && cp <= 0xA4C6 || cp >= 0xA960 && cp <= 0xA97C || cp >= 0xAC00 && cp <= 0xD7A3 || cp >= 0xF900 && cp <= 0xFAFF || cp >= 0xFE10 && cp <= 0xFE19 || cp >= 0xFE30 && cp <= 0xFE6B || cp >= 0xFF01 && cp <= 0xFF60 || cp >= 0xFFE0 && cp <= 0xFFE6 || cp >= 0x1B000 && cp <= 0x1B122 || cp >= 0x1B150 && cp <= 0x1B167 || cp == 0x1F004 || cp == 0x1F0CF || cp == 0x1F18E || cp >= 0x1F191 && cp <= 0x1F19A || cp >= 0x1F200 && cp <= 0x1F251 || cp >= 0x1F300 && cp <= 0x1F64F || cp >= 0x1F680 && cp <= 0x1F6FF || cp >= 0x1F900 && cp <= 0x1F9FF || cp >= 0x1FA70 && cp <= 0x1FAFF || cp >= 0x20000 && cp <= 0x2FFFD || cp >= 0x30000 && cp <= 0x3FFFD {
+		return true
+	}
+	false
+}
+
+/// Returns the terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`).
+fun RuneWidth(cp: I64) -> I64 {
+	if IsZeroWidthCodepoint(cp) { return 0 }
+	if IsWideCodepoint(cp) { return 2 }
+	1
+}
+
+/// Strips ANSI CSI (`\u{1B}[...`) and OSC (`\u{1B}]...`) escape sequences from `s`.
+pub fun StripAnsi(s: String) -> String {
+	let sb = StringBuilder.New()
+	let n = s.Len()
+	var i = 0
+	for i < n {
+		let nextIdx = ConsumeAnsiAt(s, i)
+		if nextIdx > i {
+			i = nextIdx
+		} else {
+			sb.AppendByte(s.ByteAt(i))
+			i += 1
+		}
+	}
+	sb.Build()
+}
+
+/// Computes the visual terminal column width of `s`, ignoring ANSI escape sequences,
+/// counting East Asian Wide/Fullwidth CJK/Hangul/Emoji characters as `2`, standard characters
+/// as `1`, and control/combining characters as `0`.
+pub fun DisplayWidth(s: String) -> I64 {
+	var total: I64 = 0
+	let n = s.Len()
+	var i = 0
+	for i < n {
+		let nextIdx = ConsumeAnsiAt(s, i)
+		if nextIdx > i {
+			i = nextIdx
+		} else {
+			let dec = DecodeUtf8At(s, i)
+			total += RuneWidth(dec.0)
+			i += dec.1
+		}
+	}
+	total
+}
+
+/// Pads `s` with ASCII spaces to reach visual `width` using `align` (`Left`, `Center`, `Right`).
+/// If `DisplayWidth(s) >= width`, returns `s` unchanged.
+pub fun Pad(s: String, width: I64, align: Align) -> String {
+	let w = DisplayWidth(s)
+	if w >= width || width <= 0 { return s }
+	let diff = width - w
+	match align {
+		.Left => s + " ".Repeat(diff)
+		.Right => " ".Repeat(diff) + s
+		.Center => {
+			let leftPad = diff / 2
+			let rightPad = diff - leftPad
+			" ".Repeat(leftPad) + s + " ".Repeat(rightPad)
+		}
+	}
+}
+
+/// Truncates `s` to at most `maxWidth` visual terminal columns using `"..."` (or `"."` / `".."`
+/// when `maxWidth < 3`), without splitting UTF-8 codepoints or leaking unclosed ANSI SGR styles.
+pub fun Truncate(s: String, maxWidth: I64) -> String {
+	if maxWidth <= 0 { return "" }
+	if DisplayWidth(s) <= maxWidth { return s }
+	let ellipsisLen = if maxWidth >= 3 { 3 } else { maxWidth }
+	let ellipsis = ".".Repeat(ellipsisLen)
+	let budget = maxWidth - ellipsisLen
+
+	var sb = StringBuilder.New()
+	var pendingAnsi = StringBuilder.New()
+	var activeSgr = false
+	var pendingActiveSgr = false
+	var hasPendingAnsi = false
+	var curW: I64 = 0
+	let n = s.Len()
+	var i = 0
+	for i < n {
+		let nextIdx = ConsumeAnsiAt(s, i)
+		if nextIdx > i {
+			let seq = s.Slice(i, nextIdx)
+			pendingAnsi.Append(seq)
+			if !hasPendingAnsi {
+				pendingActiveSgr = activeSgr
+				hasPendingAnsi = true
+			}
+			if IsSgrSequence(seq) {
+				pendingActiveSgr = !IsAnsiReset(seq)
+			}
+			i = nextIdx
+			continue
+		}
+		let dec = DecodeUtf8At(s, i)
+		let rw = RuneWidth(dec.0)
+		if budget == 0 || curW + rw > budget { break }
+		if hasPendingAnsi {
+			sb.Append(pendingAnsi.Build())
+			pendingAnsi = StringBuilder.New()
+			activeSgr = pendingActiveSgr
+			hasPendingAnsi = false
+		}
+		sb.Append(s.Slice(i, i + dec.1))
+		curW += rw
+		i += dec.1
+	}
+	if budget == 0 && hasPendingAnsi && pendingActiveSgr {
+		sb.Append(pendingAnsi.Build())
+		activeSgr = true
+	}
+	sb.Append(ellipsis)
+	if activeSgr {
+		sb.Append("\x1B[0m")
+	}
+	sb.Build()
+}
+
+/// Splits a cell string on `\n` (normalizing `\r\n` and `\r`) into visual sub-lines,
+/// preserving and closing active ANSI SGR sequences cleanly on each sub-line boundary.
+fun SplitCellLines(cell: String) -> List[String] {
+	let lines: List[String] = []
+	var lineSb = StringBuilder.New()
+	var activeSgr = StringBuilder.New()
+	var lineHasSgr = false
+	var needReopen = false
+	let n = cell.Len()
+	var i = 0
+	for i < n {
+		let ansiEnd = ConsumeAnsiAt(cell, i)
+		if ansiEnd > i {
+			let seq = cell.Slice(i, ansiEnd)
+			if IsSgrSequence(seq) {
+				if IsAnsiReset(seq) {
+					if !needReopen {
+						lineSb.Append(seq)
+						lineHasSgr = false
+					}
+					activeSgr = StringBuilder.New()
+					needReopen = false
+				} else {
+					if needReopen && activeSgr.Len() > 0 {
+						lineSb.Append(activeSgr.Build())
+						needReopen = false
+					}
+					lineSb.Append(seq)
+					activeSgr.Append(seq)
+					lineHasSgr = true
+				}
+			} else {
+				lineSb.Append(seq)
+			}
+			i = ansiEnd
+			continue
+		}
+		let b = cell.ByteAt(i)
+		if b == b'\r' || b == b'\n' {
+			if b == b'\r' && i + 1 < n && cell.ByteAt(i + 1) == b'\n' {
+				i += 1
+			}
+			if lineHasSgr {
+				lineSb.Append("\x1B[0m")
+				lineHasSgr = false
+			}
+			lines.Push(lineSb.Build())
+			lineSb = StringBuilder.New()
+			needReopen = activeSgr.Len() > 0
+			i += 1
+			continue
+		}
+		if needReopen && activeSgr.Len() > 0 {
+			lineSb.Append(activeSgr.Build())
+			lineHasSgr = true
+			needReopen = false
+		}
+		lineSb.AppendByte(b)
+		i += 1
+	}
+	if lineHasSgr {
+		lineSb.Append("\x1B[0m")
+	}
+	lines.Push(lineSb.Build())
+	lines
+}
+
+fun CloneStringList(src: List[String]) -> List[String] {
+	let out: List[String] = []
+	for item in src {
+		out.Push(item)
+	}
+	out
+}
+
+/// Configurable terminal and Markdown table builder.
+pub struct Table {
+	hasHeaders: Bool = false
+	headers: List[String] = []
+	rows: List[List[String]] = []
+	hasFooter: Bool = false
+	footer: List[String] = []
+	style: Style = .Ascii
+	colAligns: Map[I64, Align] = [:]
+	maxColWidths: Map[I64, I64] = [:]
+	rowSeparator: Bool = false
+	padding: I64 = 1
+}
+
+def Table {
+	/// Creates a new empty `Table` with default `Style.Ascii` border and 1-space cell padding.
+	pub fun New() -> Table {
+		Table{
+			headers: []
+			rows: []
+			footer: []
+			colAligns: [:]
+			maxColWidths: [:]
+		}
+	}
+
+	/// Sets the header row labels for the table (passing an empty list clears headers).
+
+	pub fun SetHeaders(var self, headers: List[String]) {
+		self.hasHeaders = headers.Len() > 0
+		self.headers = CloneStringList(headers)
+	}
+
+	/// Appends a single data row to the table.
+
+	pub fun AddRow(var self, row: List[String]) {
+		self.rows.Push(CloneStringList(row))
+	}
+
+	/// Appends multiple data rows to the table.
+
+	pub fun AddRows(var self, rows: List[List[String]]) {
+		for r in rows {
+			self.rows.Push(CloneStringList(r))
+		}
+	}
+
+	/// Sets the footer summary row for the table (passing an empty list clears the footer).
+
+	pub fun SetFooter(var self, footer: List[String]) {
+		self.hasFooter = footer.Len() > 0
+		self.footer = CloneStringList(footer)
+	}
+
+	/// Selects the border/layout preset (`Ascii`, `Rounded`, `Sharp`, `Heavy`, `Markdown`, `Compact`).
+
+	pub fun SetStyle(var self, style: Style) {
+		self.style = style
+	}
+
+	/// Sets horizontal alignment (`Left`, `Center`, `Right`) for column `colIdx` (0-based).
+
+	pub fun SetColumnAlign(var self, colIdx: I64, align: Align) {
+		if colIdx >= 0 {
+			self.colAligns.Set(colIdx, align)
+		}
+	}
+
+	/// Caps the visible content width of column `colIdx` (0-based) to `maxW` columns, truncating
+	/// wider cell lines with `"..."`. Passing `maxW <= 0` removes the cap for that column.
+
+	pub fun SetMaxColumnWidth(var self, colIdx: I64, maxW: I64) {
+		if colIdx >= 0 {
+			if maxW > 0 {
+				self.maxColWidths.Set(colIdx, maxW)
+			} else {
+				_ = self.maxColWidths.Delete(colIdx)
+			}
+		}
+	}
+
+	/// Enables or disables horizontal divider lines between consecutive body rows in bordered styles.
+
+	pub fun SetRowSeparator(var self, enabled: Bool) {
+		self.rowSeparator = enabled
+	}
+
+	/// Sets the horizontal space padding on each side of a cell (clamped to `>= 0`).
+
+	pub fun SetPadding(var self, spaces: I64) {
+		self.padding = if spaces < 0 { 0 } else { spaces }
+	}
+
+	/// Returns the number of body rows currently added to the table.
+
+	pub fun RowCount(self) -> I64 {
+		self.rows.Len()
+	}
+
+	/// Returns the effective number of columns across headers, body rows, and footer.
+
+	pub fun ColumnCount(self) -> I64 {
+		var cols: I64 = 0
+		if self.hasHeaders && self.headers.Len() > cols {
+			cols = self.headers.Len()
+		}
+		for r in self.rows {
+			if r.Len() > cols {
+				cols = r.Len()
+			}
+		}
+		if self.hasFooter && self.footer.Len() > cols {
+			cols = self.footer.Len()
+		}
+		cols
+	}
+
+	fun AlignForCol(self, colIdx: I64) -> Align {
+		self.colAligns.GetOr(colIdx, .Left)
+	}
+
+	fun PrepareRowCells(self, rawRow: List[String], numCols: I64) -> List[List[String]] {
+		let prepared: List[List[String]] = []
+		var c: I64 = 0
+		for c < numCols {
+			let cellText = if c < rawRow.Len() { rawRow[c] } else { "" }
+			let splitLines = SplitCellLines(cellText)
+			let maxW = self.maxColWidths.GetOr(c, 0)
+			if maxW > 0 {
+				let truncatedLines: List[String] = []
+				for ln in splitLines {
+					truncatedLines.Push(Truncate(ln, maxW))
+				}
+				prepared.Push(truncatedLines)
+			} else {
+				prepared.Push(splitLines)
+			}
+			c += 1
+		}
+		prepared
+	}
+
+	fun UpdateColWidths(colWidths: List[I64], preparedRow: List[List[String]]) {
+		var c: I64 = 0
+		for c < preparedRow.Len() {
+			let subLines = preparedRow[c]
+			var curMax = colWidths[c]
+			for ln in subLines {
+				let w = DisplayWidth(ln)
+				if w > curMax {
+					curMax = w
+				}
+			}
+			colWidths.Set(c, curMax)
+			c += 1
+		}
+	}
+
+	fun BuildHorizontalBorder(self, colWidths: List[I64], left: String, mid: String, right: String, horiz: String) -> String {
+		let sb = StringBuilder.New()
+		sb.Append(left)
+		var c: I64 = 0
+		for c < colWidths.Len() {
+			if c > 0 {
+				sb.Append(mid)
+			}
+			sb.Append(horiz.Repeat(colWidths[c] + self.padding * 2))
+			c += 1
+		}
+		sb.Append(right)
+		sb.Build()
+	}
+
+	fun BuildMarkdownAlignLine(self, colWidths: List[I64]) -> String {
+		let padStr = " ".Repeat(self.padding)
+		let sb = StringBuilder.New()
+		sb.Append("|")
+		var c: I64 = 0
+		for c < colWidths.Len() {
+			let w = colWidths[c]
+			let marker = match self.AlignForCol(c) {
+				.Left => ":" + "-".Repeat(w - 1)
+				.Center => ":" + "-".Repeat(w - 2) + ":"
+				.Right => "-".Repeat(w - 1) + ":"
+			}
+			sb.Append(padStr)
+			sb.Append(marker)
+			sb.Append(padStr)
+			sb.Append("|")
+			c += 1
+		}
+		sb.Build()
+	}
+
+	fun EmitPreparedRow(self, outLines: List[String], preparedRow: List[List[String]], colWidths: List[I64], vert: String) {
+		var height: I64 = 1
+		for cellLines in preparedRow {
+			if cellLines.Len() > height {
+				height = cellLines.Len()
+			}
+		}
+		let padStr = " ".Repeat(self.padding)
+		let compactSep = " ".Repeat(self.padding * 2)
+		var subIdx: I64 = 0
+		for subIdx < height {
+			let sb = StringBuilder.New()
+			if self.style == .Compact {
+				var c: I64 = 0
+				for c < colWidths.Len() {
+					if c > 0 {
+						sb.Append(compactSep)
+					}
+					let cellLines = preparedRow[c]
+					let lineStr = if subIdx < cellLines.Len() { cellLines[subIdx] } else { "" }
+					sb.Append(Pad(lineStr, colWidths[c], self.AlignForCol(c)))
+					c += 1
+				}
+			} else {
+				sb.Append(vert)
+				var c: I64 = 0
+				for c < colWidths.Len() {
+					let cellLines = preparedRow[c]
+					let lineStr = if subIdx < cellLines.Len() { cellLines[subIdx] } else { "" }
+					sb.Append(padStr)
+					sb.Append(Pad(lineStr, colWidths[c], self.AlignForCol(c)))
+					sb.Append(padStr)
+					sb.Append(vert)
+					c += 1
+				}
+			}
+			outLines.Push(sb.Build())
+			subIdx += 1
+		}
+	}
+
+	/// Renders the table into a multi-line formatted string (without a trailing newline).
+	/// Returns `""` if the table has zero columns or no content.
+
+	pub fun Render(self) -> String {
+		if !self.hasHeaders && self.rows.Len() == 0 && !self.hasFooter { return "" }
+		let numCols = self.ColumnCount()
+		if numCols == 0 { return "" }
+
+		let colWidths: List[I64] = []
+		var c: I64 = 0
+		for c < numCols {
+			colWidths.Push(0)
+			c += 1
+		}
+
+		var prepHeaders: List[List[String]] = []
+		if self.hasHeaders {
+			prepHeaders = self.PrepareRowCells(self.headers, numCols)
+			Table.UpdateColWidths(colWidths, prepHeaders)
+		}
+
+		let prepRows: List[List[List[String]]] = []
+		for r in self.rows {
+			let pr = self.PrepareRowCells(r, numCols)
+			Table.UpdateColWidths(colWidths, pr)
+			prepRows.Push(pr)
+		}
+
+		var prepFooter: List[List[String]] = []
+		if self.hasFooter {
+			prepFooter = self.PrepareRowCells(self.footer, numCols)
+			Table.UpdateColWidths(colWidths, prepFooter)
+		}
+
+		if self.style == .Markdown {
+			var mc: I64 = 0
+			for mc < numCols {
+				let minW: I64 = match self.AlignForCol(mc) {
+					.Center => 5
+					.Left | .Right => 4
+				}
+				if colWidths[mc] < minW {
+					colWidths.Set(mc, minW)
+				}
+				mc += 1
+			}
+		}
+
+		let outLines: List[String] = []
+
+		if self.style == .Markdown {
+			if self.hasHeaders {
+				self.EmitPreparedRow(outLines, prepHeaders, colWidths, "|")
+			} else {
+				let emptyHeader = self.PrepareRowCells([], numCols)
+				self.EmitPreparedRow(outLines, emptyHeader, colWidths, "|")
+			}
+			outLines.Push(self.BuildMarkdownAlignLine(colWidths))
+			for pr in prepRows {
+				self.EmitPreparedRow(outLines, pr, colWidths, "|")
+			}
+			if self.hasFooter {
+				self.EmitPreparedRow(outLines, prepFooter, colWidths, "|")
+			}
+			return String.Join(outLines, "\n")
+		}
+
+		if self.style == .Compact {
+			if self.hasHeaders {
+				self.EmitPreparedRow(outLines, prepHeaders, colWidths, "")
+			}
+			for pr in prepRows {
+				self.EmitPreparedRow(outLines, pr, colWidths, "")
+			}
+			if self.hasFooter {
+				self.EmitPreparedRow(outLines, prepFooter, colWidths, "")
+			}
+			return String.Join(outLines, "\n")
+		}
+
+		let b = BorderForStyle(self.style)
+		let topLine = self.BuildHorizontalBorder(colWidths, b.topLeft, b.topMid, b.topRight, b.horiz)
+		let midLine = self.BuildHorizontalBorder(colWidths, b.midLeft, b.midMid, b.midRight, b.horiz)
+		let botLine = self.BuildHorizontalBorder(colWidths, b.botLeft, b.botMid, b.botRight, b.horiz)
+
+		outLines.Push(topLine)
+
+		if self.hasHeaders {
+			self.EmitPreparedRow(outLines, prepHeaders, colWidths, b.vert)
+			if prepRows.Len() > 0 || self.hasFooter {
+				outLines.Push(midLine)
+			}
+		}
+
+		var rIdx: I64 = 0
+		for rIdx < prepRows.Len() {
+			if rIdx > 0 && self.rowSeparator {
+				outLines.Push(midLine)
+			}
+			self.EmitPreparedRow(outLines, prepRows[rIdx], colWidths, b.vert)
+			rIdx += 1
+		}
+
+		if self.hasFooter {
+			if prepRows.Len() > 0 {
+				outLines.Push(midLine)
+			}
+			self.EmitPreparedRow(outLines, prepFooter, colWidths, b.vert)
+		}
+
+		outLines.Push(botLine)
+		String.Join(outLines, "\n")
+	}
+
+	/// Alias for `Render()`, allowing `Table` to format directly via `.ToString()`.
+
+	pub fun ToString(self) -> String {
+		self.Render()
+	}
+}
+
+/// Quick helper that formats `headers` and `rows` using the default `Table` settings (`Style.Ascii`).
+pub fun Format(headers: List[String], rows: List[List[String]]) -> String {
+	var tbl = Table.New()
+	if headers.Len() > 0 {
+		tbl.SetHeaders(headers)
+	}
+	tbl.AddRows(rows)
+	tbl.Render()
+}

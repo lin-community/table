@@ -1,0 +1,266 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+
+@Test
+fun TestStripAnsiAndDisplayWidth(t: ^testing.Test) {
+	t.Equal(StripAnsi(""), "")
+	t.Equal(StripAnsi("plain text 中文"), "plain text 中文")
+	t.Equal(StripAnsi("\x1B[31mERROR\x1B[0m: \x1B[1;33m警告\x1B[m"), "ERROR: 警告")
+	t.Equal(StripAnsi("\x1B[38;2;127;82;255mLin\x1B[0m"), "Lin")
+	t.Equal(StripAnsi("\x1B[2K\x1B[1GReady"), "Ready")
+	t.Equal(StripAnsi("\x1B]8;;https://github.com/linlang-dev/lin\x07Lin Lang\x1B]8;;\x07"), "Lin Lang")
+	t.Equal(StripAnsi("unterminated\x1B[31"), "unterminated")
+
+	t.Equal(DisplayWidth(""), 0)
+	t.Equal(DisplayWidth("hello"), 5)
+	t.Equal(DisplayWidth("café"), 4)
+	t.Equal(DisplayWidth("café"), 4)
+	t.Equal(DisplayWidth("à́​﻿"), 1)
+	t.Equal(DisplayWidth("\t\r\n\0"), 0)
+
+	// East Asian Wide & Fullwidth (Chinese, Japanese, Korean, fullwidth punctuation, Emoji)
+	t.Equal(DisplayWidth("中文测试"), 8)
+	t.Equal(DisplayWidth("你好，世界！"), 12)
+	t.Equal(DisplayWidth("ＡＢＣ１２３"), 12)
+	t.Equal(DisplayWidth("こんにちは"), 10)
+	t.Equal(DisplayWidth("한국어"), 6)
+	t.Equal(DisplayWidth("🚀"), 2)
+	t.Equal(DisplayWidth("╭───┬───╮"), 9)
+
+	// ANSI + CJK mixed
+	let styled = "\x1B[1;32m通过\x1B[0m (\x1B[36mPASS\x1B[0m)"
+	t.Equal(DisplayWidth(styled), 11)
+}
+
+@Test
+fun TestPadAndTruncate(t: ^testing.Test) {
+	t.Equal(Pad("Lin", 7, .Left), "Lin    ")
+	t.Equal(Pad("Lin", 7, .Right), "    Lin")
+	t.Equal(Pad("Lin", 7, .Center), "  Lin  ")
+	t.Equal(Pad("Lin", 8, .Center), "  Lin   ")
+	t.Equal(Pad("中文", 6, .Center), " 中文 ")
+	t.Equal(Pad("already-wide", 5, .Left), "already-wide")
+	t.Equal(Pad("abc", 0, .Right), "abc")
+
+	let colored = "\x1B[32m好\x1B[0m"
+	let paddedColored = Pad(colored, 6, .Right)
+	t.Equal(DisplayWidth(paddedColored), 6)
+	t.Equal(StripAnsi(paddedColored), "    好")
+
+	// Truncate edge cases
+	t.Equal(Truncate("Hello", 0), "")
+	t.Equal(Truncate("Hello", -3), "")
+	t.Equal(Truncate("Hello", 5), "Hello")
+	t.Equal(Truncate("Hello, World!", 8), "Hello...")
+	t.Equal(Truncate("Hello", 3), "...")
+	t.Equal(Truncate("Hello", 2), "..")
+	t.Equal(Truncate("Hello", 1), ".")
+
+	// CJK truncation on both exact and odd column boundaries without breaking UTF-8
+	let cjkEven = Truncate("中华人民共和国", 7)
+	t.Equal(cjkEven, "中华...")
+	t.Equal(DisplayWidth(cjkEven), 7)
+	t.Assert(cjkEven.IsValidUtf8(), "even CJK truncation must keep valid UTF-8")
+
+	let cjkOdd = Truncate("中华人民共和国", 6)
+	t.Equal(cjkOdd, "中...")
+	t.Equal(DisplayWidth(cjkOdd), 5)
+	t.Assert(cjkOdd.IsValidUtf8(), "odd CJK truncation must not split wide character")
+
+	// Combining mark attached to last kept base character
+	let comb = Truncate("cafés and tea", 7)
+	t.Equal(comb, "café...")
+	t.Equal(DisplayWidth(comb), 7)
+
+	// ANSI-safe truncation resets active color and discards unreached trailing styles
+	let ansiTrunc = Truncate("\x1B[31mHello, World!\x1B[0m", 8)
+	t.Equal(ansiTrunc, "\x1B[31mHello...\x1B[0m")
+	t.Equal(DisplayWidth(ansiTrunc), 8)
+	t.Equal(StripAnsi(ansiTrunc), "Hello...")
+
+	let trailingAnsi = Truncate("Hello\x1B[31mWorld\x1B[0m", 8)
+	t.Equal(trailingAnsi, "Hello...")
+}
+
+@Test
+fun TestAnsiAndPlainCellsAlignIdentically(t: ^testing.Test) {
+	var plain = Table.New()
+	plain.SetStyle(.Rounded)
+	plain.SetHeaders(["包名", "状态", "耗时"])
+	plain.SetColumnAlign(1, .Center)
+	plain.SetColumnAlign(2, .Right)
+	plain.AddRow(["lin-community/table", "通过 PASS", "12 ms"])
+	plain.AddRow(["lin-community/url", "警告 WARN", "108 ms"])
+	plain.SetFooter(["总计 Total", "2 项", "120 ms"])
+
+	var colored = Table.New()
+	colored.SetStyle(.Rounded)
+	colored.SetHeaders(["\x1B[1m包名\x1B[0m", "\x1B[1m状态\x1B[0m", "\x1B[1m耗时\x1B[0m"])
+	colored.SetColumnAlign(1, .Center)
+	colored.SetColumnAlign(2, .Right)
+	colored.AddRow(["\x1B[36mlin-community/table\x1B[0m", "\x1B[32m通过 PASS\x1B[0m", "\x1B[90m12 ms\x1B[0m"])
+	colored.AddRow(["\x1B[36mlin-community/url\x1B[0m", "\x1B[33m警告 WARN\x1B[0m", "\x1B[90m108 ms\x1B[0m"])
+	colored.SetFooter(["\x1B[1m总计 Total\x1B[0m", "2 项", "\x1B[1m120 ms\x1B[0m"])
+
+	let plainOut = plain.Render()
+	let coloredOut = colored.Render()
+	t.Equal(StripAnsi(coloredOut), plainOut)
+
+	let lines = coloredOut.Split("\n")
+	t.Equal(lines.Len(), 8)
+	let expectedW = DisplayWidth(lines[0])
+	for ln in lines {
+		t.Equal(DisplayWidth(ln), expectedW)
+	}
+}
+
+@Test
+fun TestAllSixBorderStyles(t: ^testing.Test) {
+	// 1. Ascii (also default via Format helper)
+	let asciiOut = Format(["Lang", "Year"], [["Lin", "2026"], ["Go", "2009"]])
+	let expectedAscii = String.Join(["+------+------+", "| Lang | Year |", "+------+------+", "| Lin  | 2026 |", "| Go   | 2009 |", "+------+------+"], "\n")
+	t.Equal(asciiOut, expectedAscii)
+
+	// 2. Rounded
+	var rounded = Table.New()
+	rounded.SetStyle(.Rounded)
+	rounded.SetHeaders(["A", "B"])
+	rounded.AddRow(["1", "2"])
+	t.Equal(rounded.Render(), String.Join(["╭───┬───╮", "│ A │ B │", "├───┼───┤", "│ 1 │ 2 │", "╰───┴───╯"], "\n"))
+
+	// 3. Sharp
+	var sharp = Table.New()
+	sharp.SetStyle(.Sharp)
+	sharp.SetHeaders(["A", "B"])
+	sharp.AddRow(["1", "2"])
+	t.Equal(sharp.Render(), String.Join(["┌───┬───┐", "│ A │ B │", "├───┼───┤", "│ 1 │ 2 │", "└───┴───┘"], "\n"))
+
+	// 4. Heavy
+	var heavy = Table.New()
+	heavy.SetStyle(.Heavy)
+	heavy.SetHeaders(["A", "B"])
+	heavy.AddRow(["1", "2"])
+	t.Equal(heavy.Render(), String.Join(["┏━━━┳━━━┓", "┃ A ┃ B ┃", "┣━━━╋━━━┫", "┃ 1 ┃ 2 ┃", "┗━━━┻━━━┛"], "\n"))
+
+	// 5. Markdown (GFM with :---, :---:, ---: alignment markers)
+	var md = Table.New()
+	md.SetStyle(.Markdown)
+	md.SetHeaders(["ID", "Tag", "Cost"])
+	md.SetColumnAlign(0, .Left)
+	md.SetColumnAlign(1, .Center)
+	md.SetColumnAlign(2, .Right)
+	md.AddRow(["1", "cli", "$10"])
+	md.AddRow(["2", "中文", "$250"])
+	let expectedMd = String.Join(["| ID   |  Tag  | Cost |", "| :--- | :---: | ---: |", "| 1    |  cli  |  $10 |", "| 2    | 中文  | $250 |"], "\n")
+	t.Equal(md.Render(), expectedMd)
+
+	// 6. Compact (borderless padded columns)
+	var compact = Table.New()
+	compact.SetStyle(.Compact)
+	compact.SetHeaders(["NAME", "PORTS"])
+	compact.SetColumnAlign(1, .Right)
+	compact.AddRow(["api", "8080"])
+	compact.AddRow(["worker", "9090"])
+	let expectedCompact = String.Join(["NAME    PORTS", "api      8080", "worker   9090"], "\n")
+	t.Equal(compact.Render(), expectedCompact)
+}
+
+@Test
+fun TestMultilineCellsTruncationAndRowSeparators(t: ^testing.Test) {
+	var tbl = Table.New()
+	tbl.SetStyle(.Sharp)
+	tbl.SetRowSeparator(true)
+	tbl.SetPadding(2)
+	tbl.SetHeaders(["Key", "Details"])
+	tbl.SetMaxColumnWidth(1, 10)
+	tbl.AddRow(["endpoints", "127.0.0.1:8080\n[::1]:8080"])
+	tbl.AddRow(["desc", "中华人民共和国终端表格排版库\r\nsecond line ok"])
+
+	let expected = String.Join(["┌─────────────┬──────────────┐", "│  Key        │  Details     │", "├─────────────┼──────────────┤", "│  endpoints  │  127.0.0...  │", "│             │  [::1]:8080  │", "├─────────────┼──────────────┤", "│  desc       │  中华人...   │", "│             │  second ...  │", "└─────────────┴──────────────┘"], "\n")
+	t.Equal(tbl.Render(), expected)
+
+	// Multi-line cell wrapped in a single ANSI SGR sequence must not bleed onto borders
+	var ansiMulti = Table.New()
+	ansiMulti.SetHeaders(["Col"])
+	ansiMulti.AddRow(["\x1B[32malpha\nbeta\x1B[0m"])
+	let out = ansiMulti.Render()
+	t.Equal(StripAnsi(out), String.Join(["+-------+", "| Col   |", "+-------+", "| alpha |", "| beta  |", "+-------+"], "\n"))
+	t.Assert(out.Contains("\x1B[32malpha\x1B[0m"), "first sub-line closes SGR before border")
+	t.Assert(out.Contains("\x1B[32mbeta\x1B[0m"), "second sub-line reopens SGR cleanly")
+}
+
+@Test
+fun TestUnevenRowsEmptyTablesAndMutatingCallerLists(t: ^testing.Test) {
+	// Empty table scenarios
+	let empty = Table.New()
+	t.Equal(empty.Render(), "")
+	t.Equal(Format([], []), "")
+
+	var cleared = Table.New()
+	cleared.SetHeaders(["A"])
+	cleared.SetHeaders([])
+	t.Equal(cleared.Render(), "")
+
+	// Uneven row lengths (headers=2, row0=3, row1=1, footer=2)
+	var uneven = Table.New()
+	uneven.SetHeaders(["H1", "H2"])
+	let mutableRow: List[String] = ["c1", "c2", "c3"]
+	uneven.AddRow(mutableRow)
+	mutableRow.Set(0, "MUTATED")
+	uneven.AddRow(["only1"])
+	uneven.SetFooter(["Total", "2"])
+
+	t.Equal(uneven.RowCount(), 2)
+	t.Equal(uneven.ColumnCount(), 3)
+	let expected = String.Join(["+-------+----+----+", "| H1    | H2 |    |", "+-------+----+----+", "| c1    | c2 | c3 |", "| only1 |    |    |", "+-------+----+----+", "| Total | 2  |    |", "+-------+----+----+"], "\n")
+	t.Equal(uneven.ToString(), expected)
+}
+
+@Test
+fun TestHeaderOnlyFooterOnlyAndZeroPadding(t: ^testing.Test) {
+	// Header-only table
+	var headerOnly = Table.New()
+	headerOnly.SetStyle(.Rounded)
+	headerOnly.SetHeaders(["ColA", "ColB"])
+	t.Equal(headerOnly.Render(), String.Join(["╭──────┬──────╮", "│ ColA │ ColB │", "╰──────┴──────╯"], "\n"))
+
+	// Header + Footer with zero body rows (must emit only a single separator)
+	var headerAndFooter = Table.New()
+	headerAndFooter.SetHeaders(["Item", "Qty"])
+	headerAndFooter.SetFooter(["Total", "0"])
+	t.Equal(headerAndFooter.Render(), String.Join(["+-------+-----+", "| Item  | Qty |", "+-------+-----+", "| Total | 0   |", "+-------+-----+"], "\n"))
+
+	// Zero-padding table + removing max column width cap
+	var tight = Table.New()
+	tight.SetPadding(0)
+	tight.SetMaxColumnWidth(0, 4)
+	tight.SetMaxColumnWidth(0, 0)
+	tight.AddRow(["abcdef", "12"])
+	t.Equal(tight.Render(), String.Join(["+------+--+", "|abcdef|12|", "+------+--+"], "\n"))
+}
+
+@Test
+fun TestMarkdownWideColumnsAndUtf8Resilience(t: ^testing.Test) {
+	var md = Table.New()
+	md.SetStyle(.Markdown)
+	md.SetHeaders(["Package", "Alignment", "Version"])
+	md.SetColumnAlign(0, .Left)
+	md.SetColumnAlign(1, .Center)
+	md.SetColumnAlign(2, .Right)
+	md.AddRow(["lin-community/table", "CJK 中文", "0.1.0"])
+	let expected = String.Join(["| Package             | Alignment | Version |", "| :------------------ | :-------: | ------: |", "| lin-community/table | CJK 中文  |   0.1.0 |"], "\n")
+	t.Equal(md.Render(), expected)
+
+	// Headerless Markdown table still emits valid GFM header + alignment delimiter row
+	var mdNoHdr = Table.New()
+	mdNoHdr.SetStyle(.Markdown)
+	mdNoHdr.AddRow(["x", "y"])
+	t.Equal(mdNoHdr.Render(), String.Join(["|      |      |", "| :--- | :--- |", "| x    | y    |"], "\n"))
+
+	// Malformed UTF-8 bytes fall back gracefully to width-1 replacement without panicking
+	let badUtf8 = "a\xFFb"
+	t.Equal(DisplayWidth(badUtf8), 3)
+	t.Equal(Truncate("a\xFFbcdef", 5), "a\xFF...")
+}
