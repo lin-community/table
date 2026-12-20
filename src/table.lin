@@ -2,6 +2,8 @@
 
 import std.strings
 
+const TAB_STOP_WIDTH: I64 = 4
+
 /// Horizontal cell alignment within a table column or padded text span.
 pub enum Align {
 	Left
@@ -241,9 +243,12 @@ pub fun StripAnsi(s: String) -> String {
 
 /// Computes the visual terminal column width of `s`, ignoring ANSI escape sequences,
 /// counting East Asian Wide/Fullwidth CJK/Hangul/Emoji characters as `2`, standard characters
-/// as `1`, and control/combining characters as `0`.
+/// as `1`, and control/combining characters as `0`. Tab characters (`\t`) advance to the next
+/// 4-column tab stop using the current visual column (ANSI escapes do not advance it); `\r`/`\n`
+/// reset the tab stop column.
 pub fun DisplayWidth(s: String) -> I64 {
 	var total: I64 = 0
+	var col: I64 = 0
 	let n = s.Len()
 	var i = 0
 	for i < n {
@@ -252,35 +257,90 @@ pub fun DisplayWidth(s: String) -> I64 {
 			i = nextIdx
 		} else {
 			let dec = DecodeUtf8At(s, i)
-			total += RuneWidth(dec.0)
+			if dec.0 == 0x09 {
+				let advance = TAB_STOP_WIDTH - col % TAB_STOP_WIDTH
+				total += advance
+				col += advance
+			} else {
+				let rw = RuneWidth(dec.0)
+				total += rw
+				if dec.0 == 0x0D || dec.0 == 0x0A {
+					col = 0
+				} else {
+					col += rw
+				}
+			}
 			i += dec.1
 		}
 	}
 	total
 }
 
+/// Expands literal tab characters in `s` to spaces up to the next 4-column tab stop while
+/// preserving ANSI CSI/OSC escape sequences (which never advance the visual column).
+fun ExpandTabs(s: String) -> String {
+	let sb = StringBuilder.New()
+	let n = s.Len()
+	var i = 0
+	var col: I64 = 0
+	for i < n {
+		let nextIdx = ConsumeAnsiAt(s, i)
+		if nextIdx > i {
+			sb.Append(s.Slice(i, nextIdx))
+			i = nextIdx
+			continue
+		}
+		let dec = DecodeUtf8At(s, i)
+		if dec.0 == 0x09 {
+			let spaces = TAB_STOP_WIDTH - col % TAB_STOP_WIDTH
+			var k: I64 = 0
+			for k < spaces {
+				sb.AppendByte(b' ')
+				k += 1
+			}
+			col += spaces
+		} else {
+			sb.Append(s.Slice(i, i + dec.1))
+			let rw = RuneWidth(dec.0)
+			if dec.0 == 0x0D || dec.0 == 0x0A {
+				col = 0
+			} else {
+				col += rw
+			}
+		}
+		i += dec.1
+	}
+	sb.Build()
+}
+
 /// Pads `s` with ASCII spaces to reach visual `width` using `align` (`Left`, `Center`, `Right`).
-/// If `DisplayWidth(s) >= width`, returns `s` unchanged.
+/// Literal tabs in `s` are first expanded to the next 4-column tab stop, so the returned string
+/// contains no raw tabs. If `DisplayWidth(s) >= width`, returns `s` unchanged (expanded if it
+/// contained tabs).
 pub fun Pad(s: String, width: I64, align: Align) -> String {
-	let w = DisplayWidth(s)
-	if w >= width || width <= 0 { return s }
+	let text = if s.Contains("\t") { ExpandTabs(s) } else { s }
+	let w = DisplayWidth(text)
+	if w >= width || width <= 0 { return text }
 	let diff = width - w
 	match align {
-		.Left => s + " ".Repeat(diff)
-		.Right => " ".Repeat(diff) + s
+		.Left => text + " ".Repeat(diff)
+		.Right => " ".Repeat(diff) + text
 		.Center => {
 			let leftPad = diff / 2
 			let rightPad = diff - leftPad
-			" ".Repeat(leftPad) + s + " ".Repeat(rightPad)
+			" ".Repeat(leftPad) + text + " ".Repeat(rightPad)
 		}
 	}
 }
 
 /// Truncates `s` to at most `maxWidth` visual terminal columns using `"..."` (or `"."` / `".."`
 /// when `maxWidth < 3`), without splitting UTF-8 codepoints or leaking unclosed ANSI SGR styles.
+/// Literal tabs are expanded to 4-column tab stops first, so the result uses spaces rather than
+/// raw tabs and tab expansion counts against `maxWidth`.
 pub fun Truncate(s: String, maxWidth: I64) -> String {
 	if maxWidth <= 0 { return "" }
-	if DisplayWidth(s) <= maxWidth { return s }
+	let text = if s.Contains("\t") { ExpandTabs(s) } else { s }
+	if DisplayWidth(text) <= maxWidth { return text }
 	let ellipsisLen = if maxWidth >= 3 { 3 } else { maxWidth }
 	let ellipsis = ".".Repeat(ellipsisLen)
 	let budget = maxWidth - ellipsisLen
@@ -291,12 +351,12 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 	var pendingActiveSgr = false
 	var hasPendingAnsi = false
 	var curW: I64 = 0
-	let n = s.Len()
+	let n = text.Len()
 	var i = 0
 	for i < n {
-		let nextIdx = ConsumeAnsiAt(s, i)
+		let nextIdx = ConsumeAnsiAt(text, i)
 		if nextIdx > i {
-			let seq = s.Slice(i, nextIdx)
+			let seq = text.Slice(i, nextIdx)
 			pendingAnsi.Append(seq)
 			if !hasPendingAnsi {
 				pendingActiveSgr = activeSgr
@@ -308,7 +368,7 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 			i = nextIdx
 			continue
 		}
-		let dec = DecodeUtf8At(s, i)
+		let dec = DecodeUtf8At(text, i)
 		let rw = RuneWidth(dec.0)
 		if budget == 0 || curW + rw > budget { break }
 		if hasPendingAnsi {
@@ -317,7 +377,7 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 			activeSgr = pendingActiveSgr
 			hasPendingAnsi = false
 		}
-		sb.Append(s.Slice(i, i + dec.1))
+		sb.Append(text.Slice(i, i + dec.1))
 		curW += rw
 		i += dec.1
 	}
@@ -593,9 +653,10 @@ def Table {
 			let widths: List[I64] = []
 			var maxCellW: I64 = 0
 			for ln in splitLines {
-				let w0 = DisplayWidth(ln)
+				let renderedLn = if ln.Contains("\t") { ExpandTabs(ln) } else { ln }
+				let w0 = DisplayWidth(renderedLn)
 				if maxW > 0 && w0 > maxW {
-					let cut = Truncate(ln, maxW)
+					let cut = Truncate(renderedLn, maxW)
 					let cw = DisplayWidth(cut)
 					lines.Push(cut)
 					widths.Push(cw)
@@ -603,7 +664,7 @@ def Table {
 						maxCellW = cw
 					}
 				} else {
-					lines.Push(ln)
+					lines.Push(renderedLn)
 					widths.Push(w0)
 					if w0 > maxCellW {
 						maxCellW = w0

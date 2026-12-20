@@ -5,6 +5,7 @@ Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignm
 ## Features
 
 - **ANSI-aware & East Asian Wide CJK visual width**: `StripAnsi` and `DisplayWidth` accurately measure UTF-8 strings containing ANSI CSI/OSC escape sequences, Chinese/Japanese/Korean ideographs, fullwidth punctuation, Hangul, Emoji, and zero-width combining marks.
+- **Consistent tab expansion**: literal `\t` characters in headers, cells, `Pad`, and `Truncate` expand to the next 4-column tab stop based on visual column width (ANSI escapes are ignored, CJK wide characters advance by 2 columns). Rendered tables therefore never emit raw tabs and stay aligned.
 - **Safe padding & truncation**: `Pad` (`Left`, `Center`, `Right`) and `Truncate` cap visual column widths with `"..."` without splitting multi-byte UTF-8 codepoints or leaking unclosed ANSI SGR color sequences onto borders.
 - **Six built-in border & layout presets (`Style`)**: `Ascii` (`+---+`), `Rounded` (`╭───┬───╮`), `Sharp` (`┌───┬───┐`), `Heavy` (`┏━━━┳━━━┓`), `Markdown` (GitHub Flavored Markdown with `:---`, `:---:`, `---:` alignment markers), and `Compact` (borderless padded columns).
 - **Rich `Table` builder**: headers, body rows, summary footers, per-column alignment, per-column max-width truncation, multi-line cells (`\n`), optional inter-row separators, configurable cell padding, and quick `Format(headers, rows)` helper.
@@ -13,7 +14,7 @@ Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignm
 
 ```toml
 [dependencies]
-"lin-community/table" = "0.1.0"
+"lin-community/table" = "0.1.2"
 ```
 
 ```bash

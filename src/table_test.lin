@@ -18,7 +18,9 @@ fun TestStripAnsiAndDisplayWidth(t: ^testing.Test) {
 	t.Equal(DisplayWidth("café"), 4)
 	t.Equal(DisplayWidth("café"), 4)
 	t.Equal(DisplayWidth("à́​﻿"), 1)
-	t.Equal(DisplayWidth("\t\r\n\0"), 0)
+	t.Equal(DisplayWidth("\t"), 4)
+	t.Equal(DisplayWidth("\t\r\n\0"), 4)
+	t.Equal(DisplayWidth("\r\n\0"), 0)
 
 	// East Asian Wide & Fullwidth (Chinese, Japanese, Korean, fullwidth punctuation, Emoji)
 	t.Equal(DisplayWidth("中文测试"), 8)
@@ -82,6 +84,26 @@ fun TestPadAndTruncate(t: ^testing.Test) {
 
 	let trailingAnsi = Truncate("Hello\x1B[31mWorld\x1B[0m", 8)
 	t.Equal(trailingAnsi, "Hello...")
+
+	// Literal tabs expand to 4-column tab stops based on visual column width
+	t.Equal(DisplayWidth("a\t"), 4)
+	t.Equal(DisplayWidth("abc\t"), 4)
+	t.Equal(DisplayWidth("abcd\t"), 8)
+	t.Equal(DisplayWidth("中\t"), 4)
+	t.Equal(DisplayWidth("中\tx"), 5)
+	t.Equal(DisplayWidth("\x1B[31m\t\x1B[0m"), 4)
+	t.Equal(DisplayWidth("a\tb\tc"), 9)
+
+	t.Equal(Pad("a\tb", 7, .Left), "a   b  ")
+	t.Equal(Pad("a\tb", 7, .Right), "  a   b")
+	t.Equal(Pad("a\tb", 7, .Center), " a   b ")
+	t.Equal(Pad("中\t", 6, .Left), "中    ")
+
+	t.Equal(Truncate("\t", 4), "    ")
+	t.Equal(Truncate("a\tb", 5), "a   b")
+	t.Equal(Truncate("a\tb", 4), "a...")
+	t.Equal(Truncate("\x1B[31m中\tX\x1B[0m", 5), "\x1B[31m中  X\x1B[0m")
+	t.Equal(Truncate("\x1B[31m中\tXY\x1B[0m", 5), "\x1B[31m中...\x1B[0m")
 }
 
 @Test
@@ -293,6 +315,41 @@ fun TestWideCharWidthFunctionAndSinglePassWidths(t: ^testing.Test) {
 	}
 	t.Assert(StripAnsi(out).Contains("中文宽字符"))
 	t.Assert(out.Contains("A🚀B"))
+}
+
+@Test
+fun TestTabExpansionInTableHeadersAndRows(t: ^testing.Test) {
+	// Headers and rows both containing tabs, mixed with CJK and ANSI SGR colors.
+	var tbl = Table.New()
+	tbl.SetStyle(.Ascii)
+	tbl.SetHeaders(["H\t1", "中文\t头"])
+	tbl.AddRow(["a\tb", "\x1B[32m中\t文\x1B[0m"])
+
+	let out = tbl.Render()
+	t.Assert(!out.Contains("\t"), "rendered table must expand raw tabs")
+	let expected = String.Join(["+-------+------------+", "| H   1 | 中文    头 |", "+-------+------------+", "| a   b | \x1B[32m中  文\x1B[0m     |", "+-------+------------+"], "\n")
+	t.Equal(out, expected)
+	let lines = out.Split("\n")
+	let firstW = DisplayWidth(lines[0])
+	for ln in lines {
+		t.Equal(DisplayWidth(ln), firstW)
+	}
+
+	// Max column width truncates expanded tabs alongside CJK/ANSI content without leaking tabs.
+	var limited = Table.New()
+	limited.SetStyle(.Sharp)
+	limited.SetMaxColumnWidth(0, 5)
+	limited.SetHeaders(["K\tV"])
+	limited.AddRow(["\x1B[33m中\tXYZ\x1B[0m"])
+
+	let limitedOut = limited.Render()
+	t.Assert(!limitedOut.Contains("\t"), "truncated table must not leak raw tabs")
+	t.Equal(StripAnsi(limitedOut), String.Join(["┌───────┐", "│ K   V │", "├───────┤", "│ 中... │", "└───────┘"], "\n"))
+	let limitedLines = limitedOut.Split("\n")
+	let limitedW = DisplayWidth(limitedLines[0])
+	for ln in limitedLines {
+		t.Equal(DisplayWidth(ln), limitedW)
+	}
 }
 
 @Bench
