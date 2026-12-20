@@ -217,6 +217,11 @@ fun RuneWidth(cp: I64) -> I64 {
 	1
 }
 
+/// Terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`), handling combining marks and East Asian wide chars.
+pub fun CharWidth(cp: I64) -> I64 {
+	RuneWidth(cp)
+}
+
 /// Strips ANSI CSI (`\u{1B}[...`) and OSC (`\u{1B}]...`) escape sequences from `s`.
 pub fun StripAnsi(s: String) -> String {
 	let sb = StringBuilder.New()
@@ -402,6 +407,59 @@ fun CloneStringList(src: List[String]) -> List[String] {
 	out
 }
 
+/// Prepared cell lines with precomputed visual widths (single-pass width collection).
+struct PreparedCell {
+	lines: List[String]
+	widths: List[I64]
+	maxWidth: I64
+}
+
+/// Prepared row cells with cached row height.
+struct PreparedRow {
+	cells: List[PreparedCell]
+	height: I64
+}
+
+fun AppendSpaces(sb: StringBuilder, count: I64) {
+	var i: I64 = 0
+	for i < count {
+		sb.AppendByte(b' ')
+		i += 1
+	}
+}
+
+fun AppendDashes(sb: StringBuilder, count: I64) {
+	var i: I64 = 0
+	for i < count {
+		sb.AppendByte(b'-')
+		i += 1
+	}
+}
+
+fun AppendPaddedCell(sb: StringBuilder, text: String, textW: I64, targetW: I64, align: Align) {
+	let diff = targetW - textW
+	if diff <= 0 {
+		sb.Append(text)
+		return
+	}
+	match align {
+		.Left => {
+			sb.Append(text)
+			AppendSpaces(sb, diff)
+		}
+		.Right => {
+			AppendSpaces(sb, diff)
+			sb.Append(text)
+		}
+		.Center => {
+			let leftPad = diff / 2
+			AppendSpaces(sb, leftPad)
+			sb.Append(text)
+			AppendSpaces(sb, diff - leftPad)
+		}
+	}
+}
+
 /// Configurable terminal and Markdown table builder.
 pub struct Table {
 	hasHeaders: Bool = false
@@ -523,39 +581,51 @@ def Table {
 		self.colAligns.GetOr(colIdx, .Left)
 	}
 
-	fun PrepareRowCells(self, rawRow: List[String], numCols: I64) -> List[List[String]] {
-		let prepared: List[List[String]] = []
+	fun PrepareRowCells(self, rawRow: List[String], numCols: I64) -> PreparedRow {
+		let cells: List[PreparedCell] = []
+		var rowHeight: I64 = 1
 		var c: I64 = 0
 		for c < numCols {
 			let cellText = if c < rawRow.Len() { rawRow[c] } else { "" }
 			let splitLines = SplitCellLines(cellText)
 			let maxW = self.maxColWidths.GetOr(c, 0)
-			if maxW > 0 {
-				let truncatedLines: List[String] = []
-				for ln in splitLines {
-					truncatedLines.Push(Truncate(ln, maxW))
+			let lines: List[String] = []
+			let widths: List[I64] = []
+			var maxCellW: I64 = 0
+			for ln in splitLines {
+				let w0 = DisplayWidth(ln)
+				if maxW > 0 && w0 > maxW {
+					let cut = Truncate(ln, maxW)
+					let cw = DisplayWidth(cut)
+					lines.Push(cut)
+					widths.Push(cw)
+					if cw > maxCellW {
+						maxCellW = cw
+					}
+				} else {
+					lines.Push(ln)
+					widths.Push(w0)
+					if w0 > maxCellW {
+						maxCellW = w0
+					}
 				}
-				prepared.Push(truncatedLines)
-			} else {
-				prepared.Push(splitLines)
 			}
+			if lines.Len() > rowHeight {
+				rowHeight = lines.Len()
+			}
+			cells.Push(PreparedCell{ lines: lines; widths: widths; maxWidth: maxCellW })
 			c += 1
 		}
-		prepared
+		PreparedRow{ cells: cells; height: rowHeight }
 	}
 
-	fun UpdateColWidths(colWidths: List[I64], preparedRow: List[List[String]]) {
+	fun UpdateColWidths(colWidths: List[I64], preparedRow: PreparedRow) {
 		var c: I64 = 0
-		for c < preparedRow.Len() {
-			let subLines = preparedRow[c]
-			var curMax = colWidths[c]
-			for ln in subLines {
-				let w = DisplayWidth(ln)
-				if w > curMax {
-					curMax = w
-				}
+		for c < preparedRow.cells.Len() {
+			let cell = preparedRow.cells[c]
+			if cell.maxWidth > colWidths[c] {
+				colWidths.Set(c, cell.maxWidth)
 			}
-			colWidths.Set(c, curMax)
 			c += 1
 		}
 	}
@@ -568,7 +638,12 @@ def Table {
 			if c > 0 {
 				sb.Append(mid)
 			}
-			sb.Append(horiz.Repeat(colWidths[c] + self.padding * 2))
+			let total = colWidths[c] + self.padding * 2
+			var k: I64 = 0
+			for k < total {
+				sb.Append(horiz)
+				k += 1
+			}
 			c += 1
 		}
 		sb.Append(right)
@@ -576,58 +651,62 @@ def Table {
 	}
 
 	fun BuildMarkdownAlignLine(self, colWidths: List[I64]) -> String {
-		let padStr = " ".Repeat(self.padding)
 		let sb = StringBuilder.New()
-		sb.Append("|")
+		sb.AppendByte(b'|')
 		var c: I64 = 0
 		for c < colWidths.Len() {
 			let w = colWidths[c]
-			let marker = match self.AlignForCol(c) {
-				.Left => ":" + "-".Repeat(w - 1)
-				.Center => ":" + "-".Repeat(w - 2) + ":"
-				.Right => "-".Repeat(w - 1) + ":"
+			AppendSpaces(sb, self.padding)
+			match self.AlignForCol(c) {
+				.Left => {
+					sb.AppendByte(b':')
+					AppendDashes(sb, w - 1)
+				}
+				.Center => {
+					sb.AppendByte(b':')
+					AppendDashes(sb, w - 2)
+					sb.AppendByte(b':')
+				}
+				.Right => {
+					AppendDashes(sb, w - 1)
+					sb.AppendByte(b':')
+				}
 			}
-			sb.Append(padStr)
-			sb.Append(marker)
-			sb.Append(padStr)
-			sb.Append("|")
+			AppendSpaces(sb, self.padding)
+			sb.AppendByte(b'|')
 			c += 1
 		}
 		sb.Build()
 	}
 
-	fun EmitPreparedRow(self, outLines: List[String], preparedRow: List[List[String]], colWidths: List[I64], vert: String) {
-		var height: I64 = 1
-		for cellLines in preparedRow {
-			if cellLines.Len() > height {
-				height = cellLines.Len()
-			}
-		}
-		let padStr = " ".Repeat(self.padding)
-		let compactSep = " ".Repeat(self.padding * 2)
+	fun EmitPreparedRow(self, outLines: List[String], preparedRow: PreparedRow, colWidths: List[I64], vert: String) {
+		let height = preparedRow.height
+		let compact = self.style == .Compact
 		var subIdx: I64 = 0
 		for subIdx < height {
 			let sb = StringBuilder.New()
-			if self.style == .Compact {
+			if compact {
 				var c: I64 = 0
 				for c < colWidths.Len() {
 					if c > 0 {
-						sb.Append(compactSep)
+						AppendSpaces(sb, self.padding * 2)
 					}
-					let cellLines = preparedRow[c]
-					let lineStr = if subIdx < cellLines.Len() { cellLines[subIdx] } else { "" }
-					sb.Append(Pad(lineStr, colWidths[c], self.AlignForCol(c)))
+					let cell = preparedRow.cells[c]
+					let lineStr = if subIdx < cell.lines.Len() { cell.lines[subIdx] } else { "" }
+					let lineW = if subIdx < cell.widths.Len() { cell.widths[subIdx] } else { 0 }
+					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], self.AlignForCol(c))
 					c += 1
 				}
 			} else {
 				sb.Append(vert)
 				var c: I64 = 0
 				for c < colWidths.Len() {
-					let cellLines = preparedRow[c]
-					let lineStr = if subIdx < cellLines.Len() { cellLines[subIdx] } else { "" }
-					sb.Append(padStr)
-					sb.Append(Pad(lineStr, colWidths[c], self.AlignForCol(c)))
-					sb.Append(padStr)
+					let cell = preparedRow.cells[c]
+					let lineStr = if subIdx < cell.lines.Len() { cell.lines[subIdx] } else { "" }
+					let lineW = if subIdx < cell.widths.Len() { cell.widths[subIdx] } else { 0 }
+					AppendSpaces(sb, self.padding)
+					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], self.AlignForCol(c))
+					AppendSpaces(sb, self.padding)
 					sb.Append(vert)
 					c += 1
 				}
@@ -652,23 +731,26 @@ def Table {
 			c += 1
 		}
 
-		var prepHeaders: List[List[String]] = []
+		// Single pass: prepare rows and collect column widths simultaneously
+		var prefHead: ?PreparedRow = .None
 		if self.hasHeaders {
-			prepHeaders = self.PrepareRowCells(self.headers, numCols)
-			Table.UpdateColWidths(colWidths, prepHeaders)
+			let hr = self.PrepareRowCells(self.headers, numCols)
+			Table.UpdateColWidths(colWidths, hr)
+			prefHead = .Some(hr)
 		}
 
-		let prepRows: List[List[List[String]]] = []
+		let prepRows: List[PreparedRow] = []
 		for r in self.rows {
 			let pr = self.PrepareRowCells(r, numCols)
 			Table.UpdateColWidths(colWidths, pr)
 			prepRows.Push(pr)
 		}
 
-		var prepFooter: List[List[String]] = []
+		var prefFoot: ?PreparedRow = .None
 		if self.hasFooter {
-			prepFooter = self.PrepareRowCells(self.footer, numCols)
-			Table.UpdateColWidths(colWidths, prepFooter)
+			let fr = self.PrepareRowCells(self.footer, numCols)
+			Table.UpdateColWidths(colWidths, fr)
+			prefFoot = .Some(fr)
 		}
 
 		if self.style == .Markdown {
@@ -688,8 +770,8 @@ def Table {
 		let outLines: List[String] = []
 
 		if self.style == .Markdown {
-			if self.hasHeaders {
-				self.EmitPreparedRow(outLines, prepHeaders, colWidths, "|")
+			if let .Some(hr) = prefHead {
+				self.EmitPreparedRow(outLines, hr, colWidths, "|")
 			} else {
 				let emptyHeader = self.PrepareRowCells([], numCols)
 				self.EmitPreparedRow(outLines, emptyHeader, colWidths, "|")
@@ -698,21 +780,21 @@ def Table {
 			for pr in prepRows {
 				self.EmitPreparedRow(outLines, pr, colWidths, "|")
 			}
-			if self.hasFooter {
-				self.EmitPreparedRow(outLines, prepFooter, colWidths, "|")
+			if let .Some(fr) = prefFoot {
+				self.EmitPreparedRow(outLines, fr, colWidths, "|")
 			}
 			return String.Join(outLines, "\n")
 		}
 
 		if self.style == .Compact {
-			if self.hasHeaders {
-				self.EmitPreparedRow(outLines, prepHeaders, colWidths, "")
+			if let .Some(hr) = prefHead {
+				self.EmitPreparedRow(outLines, hr, colWidths, "")
 			}
 			for pr in prepRows {
 				self.EmitPreparedRow(outLines, pr, colWidths, "")
 			}
-			if self.hasFooter {
-				self.EmitPreparedRow(outLines, prepFooter, colWidths, "")
+			if let .Some(fr) = prefFoot {
+				self.EmitPreparedRow(outLines, fr, colWidths, "")
 			}
 			return String.Join(outLines, "\n")
 		}
@@ -724,8 +806,8 @@ def Table {
 
 		outLines.Push(topLine)
 
-		if self.hasHeaders {
-			self.EmitPreparedRow(outLines, prepHeaders, colWidths, b.vert)
+		if let .Some(hr) = prefHead {
+			self.EmitPreparedRow(outLines, hr, colWidths, b.vert)
 			if prepRows.Len() > 0 || self.hasFooter {
 				outLines.Push(midLine)
 			}
@@ -740,11 +822,11 @@ def Table {
 			rIdx += 1
 		}
 
-		if self.hasFooter {
+		if let .Some(fr) = prefFoot {
 			if prepRows.Len() > 0 {
 				outLines.Push(midLine)
 			}
-			self.EmitPreparedRow(outLines, prepFooter, colWidths, b.vert)
+			self.EmitPreparedRow(outLines, fr, colWidths, b.vert)
 		}
 
 		outLines.Push(botLine)

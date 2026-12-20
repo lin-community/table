@@ -264,3 +264,49 @@ fun TestMarkdownWideColumnsAndUtf8Resilience(t: ^testing.Test) {
 	t.Equal(DisplayWidth(badUtf8), 3)
 	t.Equal(Truncate("a\xFFbcdef", 5), "a\xFF...")
 }
+
+@Test
+fun TestWideCharWidthFunctionAndSinglePassWidths(t: ^testing.Test) {
+	// TB-1: explicit wide/combining/ASCII codepoint width function
+	t.Equal(CharWidth(0x41), 1)
+	t.Equal(CharWidth(0x7A), 1)
+	t.Equal(CharWidth(0x0301), 0)
+	t.Equal(CharWidth(0x4E2D), 2)
+	t.Equal(CharWidth(0x4E16), 2)
+	t.Equal(CharWidth(0xAC00), 2)
+	t.Equal(CharWidth(0x1F680), 2)
+	t.Equal(CharWidth(0x1F600), 2)
+	t.Equal(CharWidth(0x200B), 0)
+
+	// Column widths with mixed ASCII, CJK, combining marks and ANSI colors
+	var tbl = Table.New()
+	tbl.SetStyle(.Sharp)
+	tbl.SetHeaders(["Name", "描述", "Value"])
+	tbl.SetColumnAlign(2, .Right)
+	tbl.AddRow(["lin", "中文宽字符", "12345"])
+	tbl.AddRow(["é", "A🚀B", "7"])
+	let out = tbl.Render()
+	let lines = out.Split("\n")
+	let firstW = DisplayWidth(lines[0])
+	for ln in lines {
+		t.Equal(DisplayWidth(ln), firstW)
+	}
+	t.Assert(StripAnsi(out).Contains("中文宽字符"))
+	t.Assert(out.Contains("A🚀B"))
+}
+
+@Bench
+fun BenchTableRender(b: ^testing.Bench) {
+	var tbl = Table.New()
+	tbl.SetStyle(.Rounded)
+	tbl.SetHeaders(["Package", "Status", "Time"])
+	var i = 0
+	for i < 32 {
+		let idx = I64ToString(i)
+		tbl.AddRow(["lin-community/pkg-" + idx, "通过 PASS", idx + " ms"])
+		i += 1
+	}
+	let sample = tbl.Render()
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(tbl.Render()) })
+}
