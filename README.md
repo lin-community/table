@@ -14,7 +14,7 @@ Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignm
 
 ```toml
 [dependencies]
-"lin-community/table" = "0.1.2"
+"lin-community/table" = "0.1.4"
 ```
 
 ```bash
