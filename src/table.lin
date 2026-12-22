@@ -844,7 +844,7 @@ def Table {
 			if let .Some(fr) = prefFoot {
 				self.EmitPreparedRow(outLines, fr, colWidths, "|")
 			}
-			return String.Join(outLines, "\n")
+			return String.Join(outLines.AsSlice(), "\n")
 		}
 
 		if self.style == .Compact {
@@ -857,7 +857,7 @@ def Table {
 			if let .Some(fr) = prefFoot {
 				self.EmitPreparedRow(outLines, fr, colWidths, "")
 			}
-			return String.Join(outLines, "\n")
+			return String.Join(outLines.AsSlice(), "\n")
 		}
 
 		let b = BorderForStyle(self.style)
@@ -891,7 +891,7 @@ def Table {
 		}
 
 		outLines.Push(botLine)
-		String.Join(outLines, "\n")
+		String.Join(outLines.AsSlice(), "\n")
 	}
 
 	/// Alias for `Render()`, allowing `Table` to format directly via `.ToString()`.
