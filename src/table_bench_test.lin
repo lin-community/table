@@ -1,0 +1,43 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+
+fun BuildBenchTable() -> Table {
+	var tbl = Table.New()
+	tbl.SetStyle(.Rounded)
+	tbl.SetHeaders(["Package", "状态", "Description", "Time"])
+	tbl.SetColumnAlign(1, .Center)
+	tbl.SetColumnAlign(3, .Right)
+	var i: I64 = 0
+	for i < 100 {
+		let idx = I64ToString(i)
+		let status = if i % 2 == 0 { "\x1B[32mPASS 通过\x1B[0m" } else { "\x1B[33mWARN 重试\x1B[0m" }
+		tbl.AddRow(["lin-community/pkg-" + idx, status, "中文宽字符对齐 🚀 row " + idx, idx + " ms"])
+		i += 1
+	}
+	tbl.SetFooter(["Total", "\x1B[1m100\x1B[0m", "含 CJK 与 ANSI 转义", "1234 ms"])
+	tbl
+}
+
+@Bench
+fun BenchTableRender100Rows(b: ^testing.Bench) {
+	let tbl = BuildBenchTable()
+	let sample = tbl.Render()
+	b.SetBytes(sample.Len())
+	b.Iter(() => { b.Keep(tbl.Render()) })
+}
+
+@Bench
+fun BenchDisplayWidthAsciiFastPath(b: ^testing.Bench) {
+	let s = "lin-community/table 0123456789 abcdefghijklmnopqrstuvwxyz"
+	b.SetBytes(s.Len())
+	b.Iter(() => { b.Keep(DisplayWidth(s)) })
+}
+
+@Bench
+fun BenchDisplayWidthCjkAnsi(b: ^testing.Bench) {
+	let s = "\x1B[32m中文宽字符🚀\x1B[0m ANSI mix 123"
+	b.SetBytes(s.Len())
+	b.Iter(() => { b.Keep(DisplayWidth(s)) })
+}

@@ -107,6 +107,7 @@ fun BorderForStyle(style: Style) -> BorderChars {
 
 /// If an ANSI CSI (`ESC [`) or OSC (`ESC ]`) escape sequence starts at byte `idx`,
 /// returns the byte index immediately following the sequence; otherwise returns `idx`.
+@NoGC
 fun ConsumeAnsiAt(s: String, idx: I64) -> I64 {
 	let n = s.Len()
 	if idx + 1 >= n || s.ByteAt(idx) != 0x1B as U8 { return idx }
@@ -149,6 +150,7 @@ fun IsAnsiReset(seq: String) -> Bool {
 
 /// Decodes one UTF-8 scalar at byte offset `idx`, returning `.(codepoint, byteLen)`.
 /// Invalid or truncated byte sequences yield `(0xFFFD, 1)` without panicking.
+@NoGC
 fun DecodeUtf8At(s: String, idx: I64) -> struct(I64, I64) {
 	let n = s.Len()
 	let b0 = s.ByteAt(idx)
@@ -196,6 +198,7 @@ fun DecodeUtf8At(s: String, idx: I64) -> struct(I64, I64) {
 	.(0xFFFD, 1)
 }
 
+@NoGC
 fun IsZeroWidthCodepoint(cp: I64) -> Bool {
 	if cp < 0x20 || cp >= 0x7F && cp < 0xA0 { return true }
 	if cp >= 0x0300 && cp <= 0x036F || cp >= 0x0483 && cp <= 0x0489 || cp >= 0x0591 && cp <= 0x05BD || cp == 0x05BF || cp >= 0x05C1 && cp <= 0x05C2 || cp >= 0x05C4 && cp <= 0x05C5 || cp == 0x05C7 || cp >= 0x0610 && cp <= 0x061A || cp >= 0x064B && cp <= 0x065F || cp == 0x0670 || cp >= 0x06D6 && cp <= 0x06DC || cp >= 0x06DF && cp <= 0x06E4 || cp >= 0x06E7 && cp <= 0x06E8 || cp >= 0x06EA && cp <= 0x06ED || cp == 0x0E31 || cp >= 0x0E34 && cp <= 0x0E3A || cp >= 0x0E47 && cp <= 0x0E4E || cp >= 0x1160 && cp <= 0x11FF || cp >= 0x1AB0 && cp <= 0x1AFF || cp >= 0x1DC0 && cp <= 0x1DFF || cp >= 0x200B && cp <= 0x200F || cp >= 0x202A && cp <= 0x202E || cp >= 0x2060 && cp <= 0x2064 || cp >= 0x2066 && cp <= 0x206F || cp >= 0x20D0 && cp <= 0x20FF || cp >= 0xFE00 && cp <= 0xFE0F || cp >= 0xFE20 && cp <= 0xFE2F || cp == 0xFEFF || cp >= 0xE0100 && cp <= 0xE01EF {
@@ -204,6 +207,7 @@ fun IsZeroWidthCodepoint(cp: I64) -> Bool {
 	false
 }
 
+@NoGC
 fun IsWideCodepoint(cp: I64) -> Bool {
 	if cp < 0x1100 { return false }
 	if cp >= 0x1100 && cp <= 0x115F || cp >= 0x231A && cp <= 0x231B || cp >= 0x2329 && cp <= 0x232A || cp >= 0x23E9 && cp <= 0x23F3 || cp >= 0x23F8 && cp <= 0x23FA || cp >= 0x25FD && cp <= 0x25FE || cp >= 0x2614 && cp <= 0x2615 || cp >= 0x2648 && cp <= 0x2653 || cp == 0x267F || cp == 0x2693 || cp == 0x26A1 || cp >= 0x26AA && cp <= 0x26AB || cp >= 0x26BD && cp <= 0x26BE || cp >= 0x26C4 && cp <= 0x26C5 || cp == 0x26CE || cp == 0x26D4 || cp == 0x26EA || cp >= 0x26F2 && cp <= 0x26F3 || cp == 0x26F5 || cp == 0x26FA || cp == 0x26FD || cp == 0x2705 || cp >= 0x270A && cp <= 0x270B || cp == 0x2728 || cp == 0x274C || cp == 0x274E || cp >= 0x2753 && cp <= 0x2755 || cp == 0x2757 || cp >= 0x2795 && cp <= 0x2797 || cp == 0x27B0 || cp == 0x27BF || cp >= 0x2B1B && cp <= 0x2B1C || cp == 0x2B50 || cp == 0x2B55 || cp >= 0x2E80 && cp <= 0x303E || cp >= 0x3040 && cp <= 0x3247 || cp >= 0x3250 && cp <= 0x4DBF || cp >= 0x4E00 && cp <= 0xA4C6 || cp >= 0xA960 && cp <= 0xA97C || cp >= 0xAC00 && cp <= 0xD7A3 || cp >= 0xF900 && cp <= 0xFAFF || cp >= 0xFE10 && cp <= 0xFE19 || cp >= 0xFE30 && cp <= 0xFE6B || cp >= 0xFF01 && cp <= 0xFF60 || cp >= 0xFFE0 && cp <= 0xFFE6 || cp >= 0x1B000 && cp <= 0x1B122 || cp >= 0x1B150 && cp <= 0x1B167 || cp == 0x1F004 || cp == 0x1F0CF || cp == 0x1F18E || cp >= 0x1F191 && cp <= 0x1F19A || cp >= 0x1F200 && cp <= 0x1F251 || cp >= 0x1F300 && cp <= 0x1F64F || cp >= 0x1F680 && cp <= 0x1F6FF || cp >= 0x1F900 && cp <= 0x1F9FF || cp >= 0x1FA70 && cp <= 0x1FAFF || cp >= 0x20000 && cp <= 0x2FFFD || cp >= 0x30000 && cp <= 0x3FFFD {
@@ -213,6 +217,7 @@ fun IsWideCodepoint(cp: I64) -> Bool {
 }
 
 /// Returns the terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`).
+@NoGC
 fun RuneWidth(cp: I64) -> I64 {
 	if IsZeroWidthCodepoint(cp) { return 0 }
 	if IsWideCodepoint(cp) { return 2 }
@@ -220,14 +225,15 @@ fun RuneWidth(cp: I64) -> I64 {
 }
 
 /// Terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`), handling combining marks and East Asian wide chars.
+@NoGC
 pub fun CharWidth(cp: I64) -> I64 {
 	RuneWidth(cp)
 }
 
 /// Strips ANSI CSI (`\u{1B}[...`) and OSC (`\u{1B}]...`) escape sequences from `s`.
 pub fun StripAnsi(s: String) -> String {
-	let sb = StringBuilder.New()
 	let n = s.Len()
+	let sb = StringBuilder.WithCapacity(n)
 	var i = 0
 	for i < n {
 		let nextIdx = ConsumeAnsiAt(s, i)
@@ -246,11 +252,21 @@ pub fun StripAnsi(s: String) -> String {
 /// as `1`, and control/combining characters as `0`. Tab characters (`\t`) advance to the next
 /// 4-column tab stop using the current visual column (ANSI escapes do not advance it); `\r`/`\n`
 /// reset the tab stop column.
+@NoGC
 pub fun DisplayWidth(s: String) -> I64 {
-	var total: I64 = 0
-	var col: I64 = 0
 	let n = s.Len()
-	var i = 0
+	if n == 0 { return 0 }
+	// Zero-allocation ASCII fast path: printable bytes with no ESC/tab/control advance 1 column each.
+	var fast: I64 = 0
+	for fast < n {
+		let b = s.ByteAt(fast)
+		if b < 0x20 as U8 || b >= 0x7F as U8 { break }
+		fast += 1
+	}
+	if fast == n { return n }
+	var total: I64 = fast
+	var col: I64 = fast
+	var i = fast
 	for i < n {
 		let nextIdx = ConsumeAnsiAt(s, i)
 		if nextIdx > i {
@@ -279,8 +295,8 @@ pub fun DisplayWidth(s: String) -> I64 {
 /// Expands literal tab characters in `s` to spaces up to the next 4-column tab stop while
 /// preserving ANSI CSI/OSC escape sequences (which never advance the visual column).
 fun ExpandTabs(s: String) -> String {
-	let sb = StringBuilder.New()
 	let n = s.Len()
+	let sb = StringBuilder.WithCapacity(n + 16)
 	var i = 0
 	var col: I64 = 0
 	for i < n {
@@ -322,15 +338,24 @@ pub fun Pad(s: String, width: I64, align: Align) -> String {
 	let w = DisplayWidth(text)
 	if w >= width || width <= 0 { return text }
 	let diff = width - w
+	let sb = StringBuilder.WithCapacity(text.Len() + diff)
 	match align {
-		.Left => text + " ".Repeat(diff)
-		.Right => " ".Repeat(diff) + text
+		.Left => {
+			sb.Append(text)
+			AppendSpaces(sb, diff)
+		}
+		.Right => {
+			AppendSpaces(sb, diff)
+			sb.Append(text)
+		}
 		.Center => {
 			let leftPad = diff / 2
-			let rightPad = diff - leftPad
-			" ".Repeat(leftPad) + text + " ".Repeat(rightPad)
+			AppendSpaces(sb, leftPad)
+			sb.Append(text)
+			AppendSpaces(sb, diff - leftPad)
 		}
 	}
+	sb.Build()
 }
 
 /// Truncates `s` to at most `maxWidth` visual terminal columns using `"..."` (or `"."` / `".."`
@@ -345,8 +370,8 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 	let ellipsis = ".".Repeat(ellipsisLen)
 	let budget = maxWidth - ellipsisLen
 
-	var sb = StringBuilder.New()
-	var pendingAnsi = StringBuilder.New()
+	var sb = StringBuilder.WithCapacity(maxWidth + 16)
+	var pendingAnsi = StringBuilder.WithCapacity(16)
 	var activeSgr = false
 	var pendingActiveSgr = false
 	var hasPendingAnsi = false
@@ -396,8 +421,9 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 /// preserving and closing active ANSI SGR sequences cleanly on each sub-line boundary.
 fun SplitCellLines(cell: String) -> List[String] {
 	let lines: List[String] = []
-	var lineSb = StringBuilder.New()
-	var activeSgr = StringBuilder.New()
+	let n0 = cell.Len()
+	var lineSb = StringBuilder.WithCapacity(n0 + 8)
+	var activeSgr = StringBuilder.WithCapacity(16)
 	var lineHasSgr = false
 	var needReopen = false
 	let n = cell.Len()
@@ -439,7 +465,7 @@ fun SplitCellLines(cell: String) -> List[String] {
 				lineHasSgr = false
 			}
 			lines.Push(lineSb.Build())
-			lineSb = StringBuilder.New()
+			lineSb = StringBuilder.WithCapacity(n0 + 8)
 			needReopen = activeSgr.Len() > 0
 			i += 1
 			continue
@@ -460,7 +486,7 @@ fun SplitCellLines(cell: String) -> List[String] {
 }
 
 fun CloneStringList(src: List[String]) -> List[String] {
-	let out: List[String] = []
+	let out = List[String].WithCapacity(src.Len())
 	for item in src {
 		out.Push(item)
 	}
@@ -642,15 +668,15 @@ def Table {
 	}
 
 	fun PrepareRowCells(self, rawRow: List[String], numCols: I64) -> PreparedRow {
-		let cells: List[PreparedCell] = []
+		let cells = List[PreparedCell].WithCapacity(numCols)
 		var rowHeight: I64 = 1
 		var c: I64 = 0
 		for c < numCols {
 			let cellText = if c < rawRow.Len() { rawRow[c] } else { "" }
 			let splitLines = SplitCellLines(cellText)
 			let maxW = self.maxColWidths.GetOr(c, 0)
-			let lines: List[String] = []
-			let widths: List[I64] = []
+			let lines = List[String].WithCapacity(splitLines.Len())
+			let widths = List[I64].WithCapacity(splitLines.Len())
 			var maxCellW: I64 = 0
 			for ln in splitLines {
 				let renderedLn = if ln.Contains("\t") { ExpandTabs(ln) } else { ln }
@@ -692,7 +718,13 @@ def Table {
 	}
 
 	fun BuildHorizontalBorder(self, colWidths: List[I64], left: String, mid: String, right: String, horiz: String) -> String {
-		let sb = StringBuilder.New()
+		var est: I64 = left.Len() + right.Len() + 8
+		var e: I64 = 0
+		for e < colWidths.Len() {
+			est += (colWidths[e] + self.padding * 2) * 3 + 4
+			e += 1
+		}
+		let sb = StringBuilder.WithCapacity(est)
 		sb.Append(left)
 		var c: I64 = 0
 		for c < colWidths.Len() {
@@ -712,7 +744,7 @@ def Table {
 	}
 
 	fun BuildMarkdownAlignLine(self, colWidths: List[I64]) -> String {
-		let sb = StringBuilder.New()
+		let sb = StringBuilder.WithCapacity(colWidths.Len() * (self.padding * 2 + 4) + 4)
 		sb.AppendByte(b'|')
 		var c: I64 = 0
 		for c < colWidths.Len() {
@@ -743,9 +775,15 @@ def Table {
 	fun EmitPreparedRow(self, outLines: List[String], preparedRow: PreparedRow, colWidths: List[I64], vert: String) {
 		let height = preparedRow.height
 		let compact = self.style == .Compact
+		var est: I64 = vert.Len() + 8
+		var e: I64 = 0
+		for e < colWidths.Len() {
+			est += colWidths[e] * 3 + self.padding * 2 + 4
+			e += 1
+		}
 		var subIdx: I64 = 0
 		for subIdx < height {
-			let sb = StringBuilder.New()
+			let sb = StringBuilder.WithCapacity(est)
 			if compact {
 				var c: I64 = 0
 				for c < colWidths.Len() {
@@ -785,7 +823,7 @@ def Table {
 		let numCols = self.ColumnCount()
 		if numCols == 0 { return "" }
 
-		let colWidths: List[I64] = []
+		let colWidths = List[I64].WithCapacity(numCols)
 		var c: I64 = 0
 		for c < numCols {
 			colWidths.Push(0)
@@ -800,7 +838,7 @@ def Table {
 			prefHead = .Some(hr)
 		}
 
-		let prepRows: List[PreparedRow] = []
+		let prepRows = List[PreparedRow].WithCapacity(self.rows.Len())
 		for r in self.rows {
 			let pr = self.PrepareRowCells(r, numCols)
 			Table.UpdateColWidths(colWidths, pr)
@@ -828,7 +866,7 @@ def Table {
 			}
 		}
 
-		let outLines: List[String] = []
+		let outLines = List[String].WithCapacity(prepRows.Len() + 8)
 
 		if self.style == .Markdown {
 			if let .Some(hr) = prefHead {
@@ -844,7 +882,7 @@ def Table {
 			if let .Some(fr) = prefFoot {
 				self.EmitPreparedRow(outLines, fr, colWidths, "|")
 			}
-			return String.Join(outLines, "\n")
+			return String.Join(outLines.AsSlice(), "\n")
 		}
 
 		if self.style == .Compact {
@@ -857,7 +895,7 @@ def Table {
 			if let .Some(fr) = prefFoot {
 				self.EmitPreparedRow(outLines, fr, colWidths, "")
 			}
-			return String.Join(outLines, "\n")
+			return String.Join(outLines.AsSlice(), "\n")
 		}
 
 		let b = BorderForStyle(self.style)
@@ -891,7 +929,7 @@ def Table {
 		}
 
 		outLines.Push(botLine)
-		String.Join(outLines, "\n")
+		String.Join(outLines.AsSlice(), "\n")
 	}
 
 	/// Alias for `Render()`, allowing `Table` to format directly via `.ToString()`.
