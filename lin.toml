@@ -1,7 +1,7 @@
 [package]
 name = "table"
-version = "0.1.4"
-lin = ">=0.20.0"
+version = "0.1.5"
+lin = ">=0.21.0"
 entry = "src"
 description = "Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignment and multiple border styles."
 description_zh = "零依赖终端表格与列对齐排版库，支持 ANSI 颜色序列、中日韩宽字符对齐与多种边框样式。"
