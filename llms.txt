@@ -1,0 +1,41 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignment and multiple border styles.
+- `pub enum Align { Left Center Right }` — Horizontal cell alignment within a table column or padded text span.
+- `pub enum Style { Ascii Rounded Sharp Heavy Markdown Compact }` — Built-in table border and layout presets.
+- `pub fun CharWidth(cp: I64) -> I64` — Terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`), handling combining marks and East Asian wide chars.
+- `pub fun StripAnsi(s: String) -> String` — Strips ANSI CSI (`\u{1B}[...`) and OSC (`\u{1B}]...`) escape sequences from `s`.
+- `pub fun DisplayWidth(s: String) -> I64` — Computes the visual terminal column width of `s`, ignoring ANSI escape sequences,
+- `pub fun Pad(s: String, width: I64, align: Align) -> String` — Pads `s` with ASCII spaces to reach visual `width` using `align` (`Left`, `Center`, `Right`).
+- `pub fun Truncate(s: String, maxWidth: I64) -> String` — Truncates `s` to at most `maxWidth` visual terminal columns using `"..."` (or `"."` / `".."`
+- `pub struct Table { /* private fields */ }` — Configurable terminal and Markdown table builder.
+- `pub fun Table.New() -> Table` — Creates a new empty `Table` with default `Style.Ascii` border and 1-space cell padding.
+- `pub fun Table.SetHeaders(var self, headers: List[String])` — Sets the header row labels for the table (passing an empty list clears headers).
+- `pub fun Table.AddRow(var self, row: List[String])` — Appends a single data row to the table.
+- `pub fun Table.AddRows(var self, rows: List[List[String]])` — Appends multiple data rows to the table.
+- `pub fun Table.SetFooter(var self, footer: List[String])` — Sets the footer summary row for the table (passing an empty list clears the footer).
+- `pub fun Table.SetStyle(var self, style: Style)` — Selects the border/layout preset (`Ascii`, `Rounded`, `Sharp`, `Heavy`, `Markdown`, `Compact`).
+- `pub fun Table.SetColumnAlign(var self, colIdx: I64, align: Align)` — Sets horizontal alignment (`Left`, `Center`, `Right`) for column `colIdx` (0-based).
+- `pub fun Table.SetMaxColumnWidth(var self, colIdx: I64, maxW: I64)` — Caps the visible content width of column `colIdx` (0-based) to `maxW` columns, truncating
+- `pub fun Table.SetRowSeparator(var self, enabled: Bool)` — Enables or disables horizontal divider lines between consecutive body rows in bordered styles.
+- `pub fun Table.SetPadding(var self, spaces: I64)` — Sets the horizontal space padding on each side of a cell (clamped to `>= 0`).
+- `pub fun Table.RowCount(self) -> I64` — Returns the number of body rows currently added to the table.
+- `pub fun Table.ColumnCount(self) -> I64` — Returns the effective number of columns across headers, body rows, and footer.
+- `pub fun Table.Render(self) -> String` — Renders the table into a multi-line formatted string (without a trailing newline).
+- `pub fun Table.ToString(self) -> String` — Alias for `Render()`, allowing `Table` to format directly via `.ToString()`.
+- `pub fun Format(headers: List[String], rows: List[List[String]]) -> String` — Quick helper that formats `headers` and `rows` using the default `Table` settings (`Style.Ascii`).
+
