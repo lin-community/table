@@ -17,11 +17,6 @@
 Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignment and multiple border styles.
 - `pub enum Align { Left Center Right }` — Horizontal cell alignment within a table column or padded text span.
 - `pub enum Style { Ascii Rounded Sharp Heavy Markdown Compact }` — Built-in table border and layout presets.
-- `pub fun CharWidth(cp: I64) -> I64` — Terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`), handling combining marks and East Asian wide chars.
-- `pub fun StripAnsi(s: String) -> String` — Strips ANSI CSI (`\u{1B}[...`) and OSC (`\u{1B}]...`) escape sequences from `s`.
-- `pub fun DisplayWidth(s: String) -> I64` — Computes the visual terminal column width of `s`, ignoring ANSI escape sequences,
-- `pub fun Pad(s: String, width: I64, align: Align) -> String` — Pads `s` with ASCII spaces to reach visual `width` using `align` (`Left`, `Center`, `Right`).
-- `pub fun Truncate(s: String, maxWidth: I64) -> String` — Truncates `s` to at most `maxWidth` visual terminal columns using `"..."` (or `"."` / `".."`
 - `pub struct Table { /* private fields */ }` — Configurable terminal and Markdown table builder.
 - `pub fun Table.New() -> Table` — Creates a new empty `Table` with default `Style.Ascii` border and 1-space cell padding.
 - `pub fun Table.SetHeaders(var self, headers: List[String])` — Sets the header row labels for the table (passing an empty list clears headers).
@@ -38,4 +33,9 @@ Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignm
 - `pub fun Table.Render(self) -> String` — Renders the table into a multi-line formatted string (without a trailing newline).
 - `pub fun Table.ToString(self) -> String` — Alias for `Render()`, allowing `Table` to format directly via `.ToString()`.
 - `pub fun Format(headers: List[String], rows: List[List[String]]) -> String` — Quick helper that formats `headers` and `rows` using the default `Table` settings (`Style.Ascii`).
+- `pub fun CharWidth(cp: I64) -> I64` — Terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`), handling combining marks and East Asian wide chars.
+- `pub fun StripAnsi(s: String) -> String` — Strips ANSI CSI (`\u{1B}[...`) and OSC (`\u{1B}]...`) escape sequences from `s`.
+- `pub fun DisplayWidth(s: String) -> I64` — Computes the visual terminal column width of `s`, ignoring ANSI escape sequences,
+- `pub fun Pad(s: String, width: I64, align: Align) -> String` — Pads `s` with ASCII spaces to reach visual `width` using `align` (`Left`, `Center`, `Right`).
+- `pub fun Truncate(s: String, maxWidth: I64) -> String` — Truncates `s` to at most `maxWidth` visual terminal columns using `"..."` (or `"."` / `".."`
 
