@@ -113,6 +113,9 @@ fun CloneStringList(src: List[String]) -> List[String] {
 
 /// Prepared cell lines with precomputed visual widths (single-pass width collection).
 struct PreparedCell {
+	isSingle: Bool
+	single: String
+	singleW: I64
 	lines: List[String]
 	widths: List[I64]
 	maxWidth: I64
@@ -283,13 +286,48 @@ def Table {
 		var c: I64 = 0
 		for c < numCols {
 			let cellText = if c < rawRow.Len() { rawRow[c] } else { "" }
-			let splitLines = SplitCellLines(cellText)
 			let maxW = self.maxColWidths.GetOr(c, 0)
+			if !cellText.Contains("\n") && !cellText.Contains("\r") && !cellText.Contains("\x1B") {
+				let renderedLn = if cellText.Contains("\t") {
+					ExpandTabs(cellText)
+				} else {
+					cellText
+				}
+				let w0 = DisplayWidth(renderedLn)
+				if maxW > 0 && w0 > maxW {
+					let cut = Truncate(renderedLn, maxW)
+					let cw = DisplayWidth(cut)
+					cells.Push(PreparedCell{
+						isSingle: true
+						single: cut
+						singleW: cw
+						lines: []
+						widths: []
+						maxWidth: cw
+					})
+				} else {
+					cells.Push(PreparedCell{
+						isSingle: true
+						single: renderedLn
+						singleW: w0
+						lines: []
+						widths: []
+						maxWidth: w0
+					})
+				}
+				c += 1
+				continue
+			}
+			let splitLines = SplitCellLines(cellText)
 			let lines = List[String].WithCapacity(splitLines.Len())
 			let widths = List[I64].WithCapacity(splitLines.Len())
 			var maxCellW: I64 = 0
 			for ln in splitLines {
-				let renderedLn = if ln.Contains("\t") { ExpandTabs(ln) } else { ln }
+				let renderedLn = if ln.Contains("\t") {
+					ExpandTabs(ln)
+				} else {
+					ln
+				}
 				let w0 = DisplayWidth(renderedLn)
 				if maxW > 0 && w0 > maxW {
 					let cut = Truncate(renderedLn, maxW)
@@ -310,7 +348,14 @@ def Table {
 			if lines.Len() > rowHeight {
 				rowHeight = lines.Len()
 			}
-			cells.Push(PreparedCell{ lines: lines; widths: widths; maxWidth: maxCellW })
+			cells.Push(PreparedCell{
+				isSingle: false
+				single: ""
+				singleW: 0
+				lines: lines
+				widths: widths
+				maxWidth: maxCellW
+			})
 			c += 1
 		}
 		PreparedRow{ cells: cells; height: rowHeight }
@@ -327,7 +372,14 @@ def Table {
 		}
 	}
 
-	fun BuildHorizontalBorder(self, colWidths: List[I64], left: String, mid: String, right: String, horiz: String) -> String {
+	fun BuildHorizontalBorder(
+		self,
+		colWidths: List[I64],
+		left: String,
+		mid: String,
+		right: String,
+		horiz: String,
+	) -> String {
 		var est: I64 = left.Len() + right.Len() + 8
 		var e: I64 = 0
 		for e < colWidths.Len() {
@@ -401,8 +453,20 @@ def Table {
 						AppendSpaces(sb, self.padding * 2)
 					}
 					let cell = preparedRow.cells[c]
-					let lineStr = if subIdx < cell.lines.Len() { cell.lines[subIdx] } else { "" }
-					let lineW = if subIdx < cell.widths.Len() { cell.widths[subIdx] } else { 0 }
+					let lineStr = if cell.isSingle {
+						if subIdx == 0 { cell.single } else { "" }
+					} else if subIdx < cell.lines.Len() {
+						cell.lines[subIdx]
+					} else {
+						""
+					}
+					let lineW = if cell.isSingle {
+						if subIdx == 0 { cell.singleW } else { 0 }
+					} else if subIdx < cell.widths.Len() {
+						cell.widths[subIdx]
+					} else {
+						0
+					}
 					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], self.AlignForCol(c))
 					c += 1
 				}
@@ -411,8 +475,20 @@ def Table {
 				var c: I64 = 0
 				for c < colWidths.Len() {
 					let cell = preparedRow.cells[c]
-					let lineStr = if subIdx < cell.lines.Len() { cell.lines[subIdx] } else { "" }
-					let lineW = if subIdx < cell.widths.Len() { cell.widths[subIdx] } else { 0 }
+					let lineStr = if cell.isSingle {
+						if subIdx == 0 { cell.single } else { "" }
+					} else if subIdx < cell.lines.Len() {
+						cell.lines[subIdx]
+					} else {
+						""
+					}
+					let lineW = if cell.isSingle {
+						if subIdx == 0 { cell.singleW } else { 0 }
+					} else if subIdx < cell.widths.Len() {
+						cell.widths[subIdx]
+					} else {
+						0
+					}
 					AppendSpaces(sb, self.padding)
 					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], self.AlignForCol(c))
 					AppendSpaces(sb, self.padding)
@@ -429,9 +505,13 @@ def Table {
 	/// Returns `""` if the table has zero columns or no content.
 
 	pub fun Render(self) -> String {
-		if !self.hasHeaders && self.rows.Len() == 0 && !self.hasFooter { return "" }
+		if !self.hasHeaders && self.rows.Len() == 0 && !self.hasFooter {
+			return ""
+		}
 		let numCols = self.ColumnCount()
-		if numCols == 0 { return "" }
+		if numCols == 0 {
+			return ""
+		}
 
 		let colWidths = List[I64].WithCapacity(numCols)
 		var c: I64 = 0
