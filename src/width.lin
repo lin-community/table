@@ -291,11 +291,72 @@ fun ExpandTabs(s: String) -> String {
 	sb.Build()
 }
 
-fun AppendSpaces(sb: StringBuilder, count: I64) {
+const SPACES_64: String = "                                                                "
+const DASHES_64: String = "----------------------------------------------------------------"
+
+@NoGC
+fun HasUnclosedSgr(s: String) -> Bool {
+	let n = s.Len()
+	var lineHasSgr = false
 	var i: I64 = 0
-	for i < count {
-		sb.AppendByte(b' ')
+	for i < n {
+		let nextIdx = ConsumeAnsiAt(s, i)
+		if nextIdx > i {
+			let seqLen = nextIdx - i
+			if seqLen >= 3 && s.ByteAt(i) == 0x1B as U8 && s.ByteAt(i + 1) == b'[' && s.ByteAt(nextIdx - 1) == b'm' {
+				let isReset = seqLen == 3 || (seqLen == 4 && s.ByteAt(i + 2) == b'0') ||
+					(seqLen == 5 && s.ByteAt(i + 2) == b'0' && s.ByteAt(i + 3) == b'0')
+				lineHasSgr = !isReset
+			}
+			i = nextIdx
+		} else {
+			i += 1
+		}
+	}
+	lineHasSgr
+}
+
+/// Single-pass check for `\n`, `\r`, `\t`, `\x1B`.
+/// Returns bitmask: 1 = has CR/LF, 2 = has tab, 4 = has ESC.
+@NoGC
+fun ScanCellFlags(s: String) -> I64 {
+	let n = s.Len()
+	var flags: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'\n' || b == b'\r' {
+			flags = flags | 1
+			return flags
+		} else if b == b'\t' {
+			flags = flags | 2
+		} else if b == 0x1B as U8 {
+			flags = flags | 4
+		}
 		i += 1
+	}
+	flags
+}
+
+fun AppendSpaces(sb: StringBuilder, count: I64) {
+	var rem = count
+	for rem >= 64 {
+		sb.Append(SPACES_64)
+		rem -= 64
+	}
+	if rem > 0 {
+		sb.AppendSlice(SPACES_64.Bytes()[0..rem])
+	}
+}
+
+fun AppendDashes(sb: StringBuilder, count: I64) {
+	var rem = count
+	for rem >= 64 {
+		sb.Append(DASHES_64)
+		rem -= 64
+	}
+	if rem > 0 {
+		sb.AppendSlice(DASHES_64.Bytes()[0..rem])
 	}
 }
 

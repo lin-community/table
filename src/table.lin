@@ -127,12 +127,36 @@ struct PreparedRow {
 	height: I64
 }
 
-fun AppendDashes(sb: StringBuilder, count: I64) {
-	var i: I64 = 0
-	for i < count {
-		sb.AppendByte(b'-')
-		i += 1
+fun AppendHorizontalBorder(
+	sb: StringBuilder,
+	colWidths: List[I64],
+	padding: I64,
+	left: String,
+	mid: String,
+	right: String,
+	horiz: String,
+) {
+	sb.Append(left)
+	let isAsciiDash = horiz == "-"
+	var c: I64 = 0
+	let numCols = colWidths.Len()
+	for c < numCols {
+		if c > 0 {
+			sb.Append(mid)
+		}
+		let total = colWidths[c] + padding * 2
+		if isAsciiDash {
+			AppendDashes(sb, total)
+		} else {
+			var k: I64 = 0
+			for k < total {
+				sb.Append(horiz)
+				k += 1
+			}
+		}
+		c += 1
 	}
+	sb.Append(right)
 }
 
 fun AppendPaddedCell(sb: StringBuilder, text: String, textW: I64, targetW: I64, align: Align) {
@@ -287,11 +311,17 @@ def Table {
 		for c < numCols {
 			let cellText = if c < rawRow.Len() { rawRow[c] } else { "" }
 			let maxW = self.maxColWidths.GetOr(c, 0)
-			if !cellText.Contains("\n") && !cellText.Contains("\r") && !cellText.Contains("\x1B") {
-				let renderedLn = if cellText.Contains("\t") {
-					ExpandTabs(cellText)
+			let flags = ScanCellFlags(cellText)
+			if (flags & 1) == 0 {
+				let withClosedSgr = if (flags & 4) != 0 && HasUnclosedSgr(cellText) {
+					cellText + "\x1B[0m"
 				} else {
 					cellText
+				}
+				let renderedLn = if (flags & 2) != 0 {
+					ExpandTabs(withClosedSgr)
+				} else {
+					withClosedSgr
 				}
 				let w0 = DisplayWidth(renderedLn)
 				if maxW > 0 && w0 > maxW {
@@ -372,41 +402,7 @@ def Table {
 		}
 	}
 
-	fun BuildHorizontalBorder(
-		self,
-		colWidths: List[I64],
-		left: String,
-		mid: String,
-		right: String,
-		horiz: String,
-	) -> String {
-		var est: I64 = left.Len() + right.Len() + 8
-		var e: I64 = 0
-		for e < colWidths.Len() {
-			est += (colWidths[e] + self.padding * 2) * 3 + 4
-			e += 1
-		}
-		let sb = StringBuilder.WithCapacity(est)
-		sb.Append(left)
-		var c: I64 = 0
-		for c < colWidths.Len() {
-			if c > 0 {
-				sb.Append(mid)
-			}
-			let total = colWidths[c] + self.padding * 2
-			var k: I64 = 0
-			for k < total {
-				sb.Append(horiz)
-				k += 1
-			}
-			c += 1
-		}
-		sb.Append(right)
-		sb.Build()
-	}
-
-	fun BuildMarkdownAlignLine(self, colWidths: List[I64]) -> String {
-		let sb = StringBuilder.WithCapacity(colWidths.Len() * (self.padding * 2 + 4) + 4)
+	fun AppendMarkdownAlignLine(self, sb: StringBuilder, colWidths: List[I64]) {
 		sb.AppendByte(b'|')
 		var c: I64 = 0
 		for c < colWidths.Len() {
@@ -431,24 +427,64 @@ def Table {
 			sb.AppendByte(b'|')
 			c += 1
 		}
-		sb.Build()
 	}
 
-	fun EmitPreparedRow(self, outLines: List[String], preparedRow: PreparedRow, colWidths: List[I64], vert: String) {
-		let height = preparedRow.height
-		let compact = self.style == .Compact
-		var est: I64 = vert.Len() + 8
-		var e: I64 = 0
-		for e < colWidths.Len() {
-			est += colWidths[e] * 3 + self.padding * 2 + 4
-			e += 1
+	fun EmitSimpleRowInto(
+		self,
+		sb: StringBuilder,
+		rawRow: List[String],
+		widths: List[I64],
+		widthOffset: I64,
+		colWidths: List[I64],
+		aligns: List[Align],
+		vert: String,
+		compact: Bool,
+	) {
+		let numCols = colWidths.Len()
+		let rawLen = rawRow.Len()
+		if compact {
+			var c: I64 = 0
+			for c < numCols {
+				if c > 0 {
+					AppendSpaces(sb, self.padding * 2)
+				}
+				let cellText = if c < rawLen { rawRow[c] } else { "" }
+				AppendPaddedCell(sb, cellText, widths[widthOffset + c], colWidths[c], aligns[c])
+				c += 1
+			}
+		} else {
+			sb.Append(vert)
+			var c: I64 = 0
+			for c < numCols {
+				let cellText = if c < rawLen { rawRow[c] } else { "" }
+				AppendSpaces(sb, self.padding)
+				AppendPaddedCell(sb, cellText, widths[widthOffset + c], colWidths[c], aligns[c])
+				AppendSpaces(sb, self.padding)
+				sb.Append(vert)
+				c += 1
+			}
 		}
+	}
+
+	fun EmitPreparedRowInto(
+		self,
+		sb: StringBuilder,
+		preparedRow: PreparedRow,
+		colWidths: List[I64],
+		aligns: List[Align],
+		vert: String,
+		compact: Bool,
+	) {
+		let height = preparedRow.height
+		let numCols = colWidths.Len()
 		var subIdx: I64 = 0
 		for subIdx < height {
-			let sb = StringBuilder.WithCapacity(est)
+			if subIdx > 0 {
+				sb.AppendByte(b'\n')
+			}
 			if compact {
 				var c: I64 = 0
-				for c < colWidths.Len() {
+				for c < numCols {
 					if c > 0 {
 						AppendSpaces(sb, self.padding * 2)
 					}
@@ -467,13 +503,13 @@ def Table {
 					} else {
 						0
 					}
-					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], self.AlignForCol(c))
+					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], aligns[c])
 					c += 1
 				}
 			} else {
 				sb.Append(vert)
 				var c: I64 = 0
-				for c < colWidths.Len() {
+				for c < numCols {
 					let cell = preparedRow.cells[c]
 					let lineStr = if cell.isSingle {
 						if subIdx == 0 { cell.single } else { "" }
@@ -490,15 +526,56 @@ def Table {
 						0
 					}
 					AppendSpaces(sb, self.padding)
-					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], self.AlignForCol(c))
+					AppendPaddedCell(sb, lineStr, lineW, colWidths[c], aligns[c])
 					AppendSpaces(sb, self.padding)
 					sb.Append(vert)
 					c += 1
 				}
 			}
-			outLines.Push(sb.Build())
 			subIdx += 1
 		}
+	}
+
+	fun TryScanSimpleRow(rawRow: List[String], numCols: I64, colWidths: List[I64], flatWidths: List[I64]) -> Bool {
+		let rawLen = rawRow.Len()
+		var c: I64 = 0
+		for c < numCols {
+			let cellText = if c < rawLen { rawRow[c] } else { "" }
+			let flags = ScanCellFlags(cellText)
+			if (flags & 3) != 0 {
+				return false
+			}
+			if (flags & 4) != 0 && HasUnclosedSgr(cellText) {
+				return false
+			}
+			let w = DisplayWidth(cellText)
+			flatWidths.Push(w)
+			if w > colWidths[c] {
+				colWidths.Set(c, w)
+			}
+			c += 1
+		}
+		true
+	}
+
+	fun EstimateOutputBytes(self, colWidths: List[I64], numBodyRows: I64) -> I64 {
+		var rowEst: I64 = 16
+		var c: I64 = 0
+		for c < colWidths.Len() {
+			rowEst += colWidths[c] * 3 + self.padding * 2 + 4
+			c += 1
+		}
+		var totalRows = numBodyRows + 3
+		if self.hasHeaders {
+			totalRows += 2
+		}
+		if self.hasFooter {
+			totalRows += 2
+		}
+		if self.rowSeparator && numBodyRows > 1 {
+			totalRows += numBodyRows - 1
+		}
+		rowEst * totalRows
 	}
 
 	/// Renders the table into a multi-line formatted string (without a trailing newline).
@@ -514,13 +591,192 @@ def Table {
 		}
 
 		let colWidths = List[I64].WithCapacity(numCols)
+		let aligns = List[Align].WithCapacity(numCols)
 		var c: I64 = 0
 		for c < numCols {
 			colWidths.Push(0)
+			aligns.Push(self.AlignForCol(c))
 			c += 1
 		}
 
-		// Single pass: prepare rows and collect column widths simultaneously
+		let numBody = self.rows.Len()
+		var totalGridRows = numBody
+		if self.hasHeaders {
+			totalGridRows += 1
+		}
+		if self.hasFooter {
+			totalGridRows += 1
+		}
+
+		// Fast path: when no column truncation is configured and all cells are single-line
+		// with no tabs or unclosed ANSI SGR, compute widths into a flat List[I64] and stream
+		// directly into one StringBuilder (zero PreparedCell / List[String] / Join allocations).
+		var allSimple = self.maxColWidths.Len() == 0
+		let flatWidths = if allSimple {
+			List[I64].WithCapacity(totalGridRows * numCols)
+		} else {
+			List[I64].New()
+		}
+		var headWOff: I64 = 0
+		var bodyWOff: I64 = 0
+		var footWOff: I64 = 0
+		if allSimple {
+			if self.hasHeaders {
+				headWOff = flatWidths.Len()
+				if !Table.TryScanSimpleRow(self.headers, numCols, colWidths, flatWidths) {
+					allSimple = false
+				}
+			}
+			if allSimple {
+				bodyWOff = flatWidths.Len()
+				var ri: I64 = 0
+				for ri < numBody {
+					if !Table.TryScanSimpleRow(self.rows[ri], numCols, colWidths, flatWidths) {
+						allSimple = false
+						break
+					}
+					ri += 1
+				}
+			}
+			if allSimple && self.hasFooter {
+				footWOff = flatWidths.Len()
+				if !Table.TryScanSimpleRow(self.footer, numCols, colWidths, flatWidths) {
+					allSimple = false
+				}
+			}
+		}
+
+		if allSimple {
+			if self.style == .Markdown {
+				var mc: I64 = 0
+				for mc < numCols {
+					let minW: I64 = match aligns[mc] {
+						.Center => 5
+						.Left | .Right => 4
+					}
+					if colWidths[mc] < minW {
+						colWidths.Set(mc, minW)
+					}
+					mc += 1
+				}
+			}
+			let outSb = StringBuilder.WithCapacity(self.EstimateOutputBytes(colWidths, numBody))
+			if self.style == .Markdown {
+				if self.hasHeaders {
+					self.EmitSimpleRowInto(outSb, self.headers, flatWidths, headWOff, colWidths, aligns, "|", false)
+				} else {
+					let emptyW = List[I64].WithCapacity(numCols)
+					var ec: I64 = 0
+					for ec < numCols {
+						emptyW.Push(0)
+						ec += 1
+					}
+					self.EmitSimpleRowInto(outSb, [], emptyW, 0, colWidths, aligns, "|", false)
+				}
+				outSb.AppendByte(b'\n')
+				self.AppendMarkdownAlignLine(outSb, colWidths)
+				var ri: I64 = 0
+				for ri < numBody {
+					outSb.AppendByte(b'\n')
+					self.EmitSimpleRowInto(
+						outSb,
+						self.rows[ri],
+						flatWidths,
+						bodyWOff + ri * numCols,
+						colWidths,
+						aligns,
+						"|",
+						false,
+					)
+					ri += 1
+				}
+				if self.hasFooter {
+					outSb.AppendByte(b'\n')
+					self.EmitSimpleRowInto(outSb, self.footer, flatWidths, footWOff, colWidths, aligns, "|", false)
+				}
+				return outSb.Build()
+			}
+			if self.style == .Compact {
+				var wrote = false
+				if self.hasHeaders {
+					self.EmitSimpleRowInto(outSb, self.headers, flatWidths, headWOff, colWidths, aligns, "", true)
+					wrote = true
+				}
+				var ri: I64 = 0
+				for ri < numBody {
+					if wrote {
+						outSb.AppendByte(b'\n')
+					}
+					self.EmitSimpleRowInto(
+						outSb,
+						self.rows[ri],
+						flatWidths,
+						bodyWOff + ri * numCols,
+						colWidths,
+						aligns,
+						"",
+						true,
+					)
+					wrote = true
+					ri += 1
+				}
+				if self.hasFooter {
+					if wrote {
+						outSb.AppendByte(b'\n')
+					}
+					self.EmitSimpleRowInto(outSb, self.footer, flatWidths, footWOff, colWidths, aligns, "", true)
+				}
+				return outSb.Build()
+			}
+			let b = BorderForStyle(self.style)
+			AppendHorizontalBorder(outSb, colWidths, self.padding, b.topLeft, b.topMid, b.topRight, b.horiz)
+			if self.hasHeaders {
+				outSb.AppendByte(b'\n')
+				self.EmitSimpleRowInto(outSb, self.headers, flatWidths, headWOff, colWidths, aligns, b.vert, false)
+				if numBody > 0 || self.hasFooter {
+					outSb.AppendByte(b'\n')
+					AppendHorizontalBorder(outSb, colWidths, self.padding, b.midLeft, b.midMid, b.midRight, b.horiz)
+				}
+			}
+			var rIdx: I64 = 0
+			for rIdx < numBody {
+				if rIdx > 0 && self.rowSeparator {
+					outSb.AppendByte(b'\n')
+					AppendHorizontalBorder(outSb, colWidths, self.padding, b.midLeft, b.midMid, b.midRight, b.horiz)
+				}
+				outSb.AppendByte(b'\n')
+				self.EmitSimpleRowInto(
+					outSb,
+					self.rows[rIdx],
+					flatWidths,
+					bodyWOff + rIdx * numCols,
+					colWidths,
+					aligns,
+					b.vert,
+					false,
+				)
+				rIdx += 1
+			}
+			if self.hasFooter {
+				if numBody > 0 {
+					outSb.AppendByte(b'\n')
+					AppendHorizontalBorder(outSb, colWidths, self.padding, b.midLeft, b.midMid, b.midRight, b.horiz)
+				}
+				outSb.AppendByte(b'\n')
+				self.EmitSimpleRowInto(outSb, self.footer, flatWidths, footWOff, colWidths, aligns, b.vert, false)
+			}
+			outSb.AppendByte(b'\n')
+			AppendHorizontalBorder(outSb, colWidths, self.padding, b.botLeft, b.botMid, b.botRight, b.horiz)
+			return outSb.Build()
+		}
+
+		// Reset colWidths for full prepared path (handles multiline, tabs, truncation, unclosed SGR).
+		var rc: I64 = 0
+		for rc < numCols {
+			colWidths.Set(rc, 0)
+			rc += 1
+		}
+
 		var prefHead: ?PreparedRow = .None
 		if self.hasHeaders {
 			let hr = self.PrepareRowCells(self.headers, numCols)
@@ -528,7 +784,7 @@ def Table {
 			prefHead = .Some(hr)
 		}
 
-		let prepRows = List[PreparedRow].WithCapacity(self.rows.Len())
+		let prepRows = List[PreparedRow].WithCapacity(numBody)
 		for r in self.rows {
 			let pr = self.PrepareRowCells(r, numCols)
 			Table.UpdateColWidths(colWidths, pr)
@@ -545,7 +801,7 @@ def Table {
 		if self.style == .Markdown {
 			var mc: I64 = 0
 			for mc < numCols {
-				let minW: I64 = match self.AlignForCol(mc) {
+				let minW: I64 = match aligns[mc] {
 					.Center => 5
 					.Left | .Right => 4
 				}
@@ -556,70 +812,85 @@ def Table {
 			}
 		}
 
-		let outLines = List[String].WithCapacity(prepRows.Len() + 8)
+		let outSb = StringBuilder.WithCapacity(self.EstimateOutputBytes(colWidths, numBody))
 
 		if self.style == .Markdown {
 			if let .Some(hr) = prefHead {
-				self.EmitPreparedRow(outLines, hr, colWidths, "|")
+				self.EmitPreparedRowInto(outSb, hr, colWidths, aligns, "|", false)
 			} else {
 				let emptyHeader = self.PrepareRowCells([], numCols)
-				self.EmitPreparedRow(outLines, emptyHeader, colWidths, "|")
+				self.EmitPreparedRowInto(outSb, emptyHeader, colWidths, aligns, "|", false)
 			}
-			outLines.Push(self.BuildMarkdownAlignLine(colWidths))
+			outSb.AppendByte(b'\n')
+			self.AppendMarkdownAlignLine(outSb, colWidths)
 			for pr in prepRows {
-				self.EmitPreparedRow(outLines, pr, colWidths, "|")
+				outSb.AppendByte(b'\n')
+				self.EmitPreparedRowInto(outSb, pr, colWidths, aligns, "|", false)
 			}
 			if let .Some(fr) = prefFoot {
-				self.EmitPreparedRow(outLines, fr, colWidths, "|")
+				outSb.AppendByte(b'\n')
+				self.EmitPreparedRowInto(outSb, fr, colWidths, aligns, "|", false)
 			}
-			return String.Join(outLines.AsSlice(), "\n")
+			return outSb.Build()
 		}
 
 		if self.style == .Compact {
+			var wrote = false
 			if let .Some(hr) = prefHead {
-				self.EmitPreparedRow(outLines, hr, colWidths, "")
+				self.EmitPreparedRowInto(outSb, hr, colWidths, aligns, "", true)
+				wrote = true
 			}
 			for pr in prepRows {
-				self.EmitPreparedRow(outLines, pr, colWidths, "")
+				if wrote {
+					outSb.AppendByte(b'\n')
+				}
+				self.EmitPreparedRowInto(outSb, pr, colWidths, aligns, "", true)
+				wrote = true
 			}
 			if let .Some(fr) = prefFoot {
-				self.EmitPreparedRow(outLines, fr, colWidths, "")
+				if wrote {
+					outSb.AppendByte(b'\n')
+				}
+				self.EmitPreparedRowInto(outSb, fr, colWidths, aligns, "", true)
 			}
-			return String.Join(outLines.AsSlice(), "\n")
+			return outSb.Build()
 		}
 
 		let b = BorderForStyle(self.style)
-		let topLine = self.BuildHorizontalBorder(colWidths, b.topLeft, b.topMid, b.topRight, b.horiz)
-		let midLine = self.BuildHorizontalBorder(colWidths, b.midLeft, b.midMid, b.midRight, b.horiz)
-		let botLine = self.BuildHorizontalBorder(colWidths, b.botLeft, b.botMid, b.botRight, b.horiz)
-
-		outLines.Push(topLine)
+		AppendHorizontalBorder(outSb, colWidths, self.padding, b.topLeft, b.topMid, b.topRight, b.horiz)
 
 		if let .Some(hr) = prefHead {
-			self.EmitPreparedRow(outLines, hr, colWidths, b.vert)
+			outSb.AppendByte(b'\n')
+			self.EmitPreparedRowInto(outSb, hr, colWidths, aligns, b.vert, false)
 			if prepRows.Len() > 0 || self.hasFooter {
-				outLines.Push(midLine)
+				outSb.AppendByte(b'\n')
+				AppendHorizontalBorder(outSb, colWidths, self.padding, b.midLeft, b.midMid, b.midRight, b.horiz)
 			}
 		}
 
 		var rIdx: I64 = 0
 		for rIdx < prepRows.Len() {
 			if rIdx > 0 && self.rowSeparator {
-				outLines.Push(midLine)
+				outSb.AppendByte(b'\n')
+				AppendHorizontalBorder(outSb, colWidths, self.padding, b.midLeft, b.midMid, b.midRight, b.horiz)
 			}
-			self.EmitPreparedRow(outLines, prepRows[rIdx], colWidths, b.vert)
+			outSb.AppendByte(b'\n')
+			self.EmitPreparedRowInto(outSb, prepRows[rIdx], colWidths, aligns, b.vert, false)
 			rIdx += 1
 		}
 
 		if let .Some(fr) = prefFoot {
 			if prepRows.Len() > 0 {
-				outLines.Push(midLine)
+				outSb.AppendByte(b'\n')
+				AppendHorizontalBorder(outSb, colWidths, self.padding, b.midLeft, b.midMid, b.midRight, b.horiz)
 			}
-			self.EmitPreparedRow(outLines, fr, colWidths, b.vert)
+			outSb.AppendByte(b'\n')
+			self.EmitPreparedRowInto(outSb, fr, colWidths, aligns, b.vert, false)
 		}
 
-		outLines.Push(botLine)
-		String.Join(outLines.AsSlice(), "\n")
+		outSb.AppendByte(b'\n')
+		AppendHorizontalBorder(outSb, colWidths, self.padding, b.botLeft, b.botMid, b.botRight, b.horiz)
+		outSb.Build()
 	}
 
 	/// Alias for `Render()`, allowing `Table` to format directly via `.ToString()`.
