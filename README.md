@@ -1,6 +1,8 @@
 # table
 
-Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignment and multiple border styles for the [Lin](https://github.com/linlang-dev/lin) programming language.
+English | [简体中文](README.zh-CN.md)
+
+Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignment and multiple border styles for the [Lin](https://github.com/linlang-dev/lin) programming language (`>=0.22.0`).
 
 ## Features
 
@@ -14,12 +16,14 @@ Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignm
 
 ```toml
 [dependencies]
-"lin-community/table" = "0.1.4"
+"lin-community/table" = "0.1.7"
 ```
 
 ```bash
 lin fetch
 ```
+
+Recent `0.1.7` optimizations add a single-line cell fast path (skipping `PreparedRow`) and stream `Render()` into a single `StringBuilder`.
 
 ## Usage
 

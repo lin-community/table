@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-面向 [Lin](https://github.com/linlang-dev/lin) 编程语言的零依赖终端表格格式化库，支持 ANSI 感知的 CJK 视觉宽度对齐与多种边框样式。
+面向 [Lin](https://github.com/linlang-dev/lin) 编程语言（`>=0.22.0`）的零依赖终端表格格式化库，支持 ANSI 感知的 CJK 视觉宽度对齐与多种边框样式。
 
 ## 功能特性
 
@@ -18,12 +18,14 @@
 
 ```toml
 [dependencies]
-"lin-community/table" = "*"
+"lin-community/table" = "0.1.7"
 ```
 
 ```bash
 lin fetch
 ```
+
+`0.1.7` 新增单行单元格快速路径（跳过 `PreparedRow`），并将 `Render()` 优化为流式写入单个 `StringBuilder`。
 
 ## 使用示例
 
