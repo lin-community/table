@@ -18,14 +18,25 @@
 
 ```toml
 [dependencies]
-"lin-community/table" = "0.1.7"
+"lin-community/table" = "0.1.9"
 ```
 
 ```bash
 lin fetch
 ```
 
-`0.1.7` 新增单行单元格快速路径（跳过 `PreparedRow`），并将 `Render()` 优化为流式写入单个 `StringBuilder`。
+## 性能基准
+
+实测环境：Apple Silicon（`aarch64-macos`），[Lin](https://github.com/linlang-dev/lin) `0.22.0-rc.1`（`lin bench . --opt speed --samples 5 --time 200ms`，`0 unsafe`）：
+
+| 基准项 | `0.1.8` 中位数 | `0.1.9` 中位数 | 加速比 | `0.1.9` 吞吐 | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BenchTableRender100Rows` | 175.2 us | 69.4 us | 2.52× | 157.5 MB/s | 27.2 KB | 3 |
+| `BenchTableRender100RowsInto` | - | 67.6 us | 2.59× | 161.7 MB/s | 0 B | 0 |
+| `BenchDisplayWidthAsciiFastPath` | 75.7 ns | 25.7 ns | 2.95× | 2.07 GB/s | 0 B | 0 |
+| `BenchDisplayWidthCjkAnsi` | 621.1 ns | 77.4 ns | 8.02× | 504.9 MB/s | 0 B | 0 |
+
+`0.1.9` 引入可移植 `core.simd.U8x16` ASCII 前缀与 ESC 扫描、分层 CJK/东亚宽字符 `RuneWidth`（含 UTF-8 `U+4E00..=U+9FFF` 快速路径）、单遍融合 `ScanSimpleCellWidth`、批量制表符边框写入，以及面向 `<= 32` 列 / `<= 512` 单元格栈缓冲的零分配 `Table.RenderInto(var out: List[U8])`。
 
 ## 使用示例
 

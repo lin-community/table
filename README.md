@@ -16,14 +16,25 @@ Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignm
 
 ```toml
 [dependencies]
-"lin-community/table" = "0.1.7"
+"lin-community/table" = "0.1.9"
 ```
 
 ```bash
 lin fetch
 ```
 
-Recent `0.1.7` optimizations add a single-line cell fast path (skipping `PreparedRow`) and stream `Render()` into a single `StringBuilder`.
+## Performance
+
+Measured on Apple Silicon (`aarch64-macos`) with [Lin](https://github.com/linlang-dev/lin) `0.22.0-rc.1` (`lin bench . --opt speed --samples 5 --time 200ms`, `0 unsafe`):
+
+| Benchmark | `0.1.8` Median | `0.1.9` Median | Speedup | `0.1.9` Throughput | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BenchTableRender100Rows` | 175.2 us | 69.4 us | 2.52× | 157.5 MB/s | 27.2 KB | 3 |
+| `BenchTableRender100RowsInto` | - | 67.6 us | 2.59× | 161.7 MB/s | 0 B | 0 |
+| `BenchDisplayWidthAsciiFastPath` | 75.7 ns | 25.7 ns | 2.95× | 2.07 GB/s | 0 B | 0 |
+| `BenchDisplayWidthCjkAnsi` | 621.1 ns | 77.4 ns | 8.02× | 504.9 MB/s | 0 B | 0 |
+
+`0.1.9` adds portable `core.simd.U8x16` ASCII prefix & ESC scanning, hierarchical CJK/East Asian `RuneWidth` with a UTF-8 `U+4E00..=U+9FFF` fast path, fused single-pass `ScanSimpleCellWidth`, bulk box-drawing border runs, and zero-allocation `Table.RenderInto(var out: List[U8])` with stack-backed width arrays for tables up to 32 columns / 512 cells.
 
 ## Usage
 

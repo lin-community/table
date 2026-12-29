@@ -33,6 +33,18 @@ fun BenchTableRender100Rows(b: ^testing.Bench) {
 }
 
 @Bench
+fun BenchTableRender100RowsInto(b: ^testing.Bench) {
+	let tbl = BuildBenchTable()
+	let sample = tbl.Render()
+	b.SetBytes(sample.Len())
+	let outBox = box List[U8].WithCapacity(sample.Len() + 64)
+	b.Iter { =>
+		tbl.RenderInto(var *outBox)
+		b.Keep((*outBox).Len())
+	}
+}
+
+@Bench
 fun BenchDisplayWidthAsciiFastPath(b: ^testing.Bench) {
 	let s = "lin-community/table 0123456789 abcdefghijklmnopqrstuvwxyz"
 	b.SetBytes(s.Len())

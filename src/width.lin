@@ -1,25 +1,55 @@
 // ANSI escape sequence handling, UTF-8 decoding, East Asian/combining visual width calculation,
 // tab expansion, padding, truncation, and ANSI-safe multi-line cell splitting.
 
+import core.bits
+import core.simd
 import std.strings
 
 const TAB_STOP_WIDTH: I64 = 4
 
-/// If an ANSI CSI (`ESC [`) or OSC (`ESC ]`) escape sequence starts at byte `idx`,
+/// Scans the leading contiguous printable ASCII prefix (`0x20..=0x7E`) of `bs`
+/// using portable 16-byte `core.simd.U8x16` vectors (`0 unsafe`).
+@NoGC
+fun ScanPrintableAsciiPrefix(bs: Slice[U8]) -> I64 {
+	let n = bs.Len()
+	var i: I64 = 0
+	if n >= 16 {
+		let vLow = simd.U8x16.Splat(0x20u8)
+		let vHigh = simd.U8x16.Splat(0x7Eu8)
+		for i + 16 <= n {
+			let v = simd.U8x16.LoadSlice(bs, i)
+			let m = v.Max(vLow).Min(vHigh).EqMask(v)
+			if m != 0xFFFFu32 {
+				return i + bits.TrailingZeros32(~m & 0xFFFFu32) as I64
+			}
+			i += 16
+		}
+	}
+	for i < n {
+		let b = bs[i]
+		if b < 0x20u8 || b >= 0x7Fu8 {
+			return i
+		}
+		i += 1
+	}
+	n
+}
+
+/// If an ANSI CSI (`ESC [`) or OSC (`ESC ]`) escape sequence starts at byte `idx` in `bs`,
 /// returns the byte index immediately following the sequence; otherwise returns `idx`.
 @NoGC
-fun ConsumeAnsiAt(s: String, idx: I64) -> I64 {
-	let n = s.Len()
-	if idx + 1 >= n || s.ByteAt(idx) != 0x1B as U8 {
+fun ConsumeAnsiBytesAt(bs: Slice[U8], idx: I64) -> I64 {
+	let n = bs.Len()
+	if idx + 1 >= n || bs[idx] != 0x1Bu8 {
 		return idx
 	}
-	let next = s.ByteAt(idx + 1)
+	let next = bs[idx + 1]
 	if next == b'[' {
 		var j = idx + 2
 		for j < n {
-			let b = s.ByteAt(j)
+			let b = bs[j]
 			j += 1
-			if b >= 0x40 as U8 && b <= 0x7E as U8 {
+			if b >= 0x40u8 && b <= 0x7Eu8 {
 				break
 			}
 		}
@@ -28,12 +58,12 @@ fun ConsumeAnsiAt(s: String, idx: I64) -> I64 {
 	if next == b']' {
 		var j = idx + 2
 		for j < n {
-			let b = s.ByteAt(j)
-			if b == 0x07 as U8 {
+			let b = bs[j]
+			if b == 0x07u8 {
 				j += 1
 				break
 			}
-			if b == 0x1B as U8 && j + 1 < n && s.ByteAt(j + 1) == b'\\' {
+			if b == 0x1Bu8 && j + 1 < n && bs[j + 1] == b'\\' {
 				j += 2
 				break
 			}
@@ -44,67 +74,73 @@ fun ConsumeAnsiAt(s: String, idx: I64) -> I64 {
 	idx
 }
 
+/// If an ANSI CSI (`ESC [`) or OSC (`ESC ]`) escape sequence starts at byte `idx`,
+/// returns the byte index immediately following the sequence; otherwise returns `idx`.
+@NoGC
+fun ConsumeAnsiAt(s: String, idx: I64) -> I64 {
+	ConsumeAnsiBytesAt(s.Bytes(), idx)
+}
+
 fun IsSgrSequence(seq: String) -> Bool {
-	seq.Len() >= 3 && seq.ByteAt(0) == 0x1B as U8 && seq.ByteAt(1) == b'[' && seq.ByteAt(seq.Len() - 1) == b'm'
+	seq.Len() >= 3 && seq.ByteAt(0) == 0x1Bu8 && seq.ByteAt(1) == b'[' && seq.ByteAt(seq.Len() - 1) == b'm'
 }
 
 fun IsAnsiReset(seq: String) -> Bool {
 	seq == "\x1B[0m" || seq == "\x1B[m" || seq == "\x1B[00m"
 }
 
-/// Decodes one UTF-8 scalar at byte offset `idx`, returning `.(codepoint, byteLen)`.
+/// Decodes one UTF-8 scalar at byte offset `idx` in `bs`, returning `.(codepoint, byteLen)`.
 /// Invalid or truncated byte sequences yield `(0xFFFD, 1)` without panicking.
 @NoGC
-fun DecodeUtf8At(s: String, idx: I64) -> struct(I64, I64) {
-	let n = s.Len()
-	let b0 = s.ByteAt(idx)
-	if b0 < 0x80 as U8 {
+fun DecodeUtf8BytesAt(bs: Slice[U8], idx: I64) -> struct(I64, I64) {
+	let n = bs.Len()
+	let b0 = bs[idx]
+	if b0 < 0x80u8 {
 		return .(b0 as I64, 1)
 	}
-	if b0 >= 0xC2 as U8 && b0 <= 0xDF as U8 {
-		if idx + 1 >= n {
-			return .(0xFFFD, 1)
-		}
-		let b1 = s.ByteAt(idx + 1)
-		if b1 < 0x80 as U8 || b1 > 0xBF as U8 {
-			return .(0xFFFD, 1)
-		}
-		let cp = (((b0 as I64) & 0x1F) << 6) | ((b1 as I64) & 0x3F)
-		return .(cp, 2)
-	}
-	if b0 >= 0xE0 as U8 && b0 <= 0xEF as U8 {
+	if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
 		if idx + 2 >= n {
 			return .(0xFFFD, 1)
 		}
-		let b1 = s.ByteAt(idx + 1)
-		let b2 = s.ByteAt(idx + 2)
-		if b0 == 0xE0 as U8 && (b1 < 0xA0 as U8 || b1 > 0xBF as U8) {
+		let b1 = bs[idx + 1]
+		let b2 = bs[idx + 2]
+		if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 {
 			return .(0xFFFD, 1)
 		}
-		if b0 == 0xED as U8 && (b1 < 0x80 as U8 || b1 > 0x9F as U8) {
+		if b0 == 0xE0u8 && b1 < 0xA0u8 {
 			return .(0xFFFD, 1)
 		}
-		if b1 < 0x80 as U8 || b1 > 0xBF as U8 || b2 < 0x80 as U8 || b2 > 0xBF as U8 {
+		if b0 == 0xEDu8 && b1 >= 0xA0u8 {
 			return .(0xFFFD, 1)
 		}
 		let cp = (((b0 as I64) & 0x0F) << 12) | (((b1 as I64) & 0x3F) << 6) | ((b2 as I64) & 0x3F)
 		return .(cp, 3)
 	}
-	if b0 >= 0xF0 as U8 && b0 <= 0xF4 as U8 {
+	if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+		if idx + 1 >= n {
+			return .(0xFFFD, 1)
+		}
+		let b1 = bs[idx + 1]
+		if (b1 & 0xC0u8) != 0x80u8 {
+			return .(0xFFFD, 1)
+		}
+		let cp = (((b0 as I64) & 0x1F) << 6) | ((b1 as I64) & 0x3F)
+		return .(cp, 2)
+	}
+	if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
 		if idx + 3 >= n {
 			return .(0xFFFD, 1)
 		}
-		let b1 = s.ByteAt(idx + 1)
-		let b2 = s.ByteAt(idx + 2)
-		let b3 = s.ByteAt(idx + 3)
-		if b0 == 0xF0 as U8 && (b1 < 0x90 as U8 || b1 > 0xBF as U8) {
+		let b1 = bs[idx + 1]
+		let b2 = bs[idx + 2]
+		let b3 = bs[idx + 3]
+		if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 || (b3 & 0xC0u8) != 0x80u8 {
 			return .(0xFFFD, 1)
 		}
-		if b0 == 0xF4 as U8 && (b1 < 0x80 as U8 || b1 > 0x8F as U8) {
+		if b0 == 0xF0u8 && b1 < 0x90u8 {
 			return .(0xFFFD, 1)
 		}
-		if b1 < 0x80 as U8 || b1 > 0xBF as U8 || b2 < 0x80 as U8 || b2 > 0xBF as U8 ||
-				b3 < 0x80 as U8 || b3 > 0xBF as U8 {
+		if b0 == 0xF4u8 && b1 > 0x8Fu8 {
 			return .(0xFFFD, 1)
 		}
 		let cp = (((b0 as I64) & 0x07) << 18) | (((b1 as I64) & 0x3F) << 12) |
@@ -114,12 +150,23 @@ fun DecodeUtf8At(s: String, idx: I64) -> struct(I64, I64) {
 	.(0xFFFD, 1)
 }
 
+/// Decodes one UTF-8 scalar at byte offset `idx`, returning `.(codepoint, byteLen)`.
+/// Invalid or truncated byte sequences yield `(0xFFFD, 1)` without panicking.
+@NoGC
+fun DecodeUtf8At(s: String, idx: I64) -> struct(I64, I64) {
+	DecodeUtf8BytesAt(s.Bytes(), idx)
+}
+
 @NoGC
 fun IsZeroWidthCodepoint(cp: I64) -> Bool {
 	if cp < 0x20 || (cp >= 0x7F && cp < 0xA0) {
 		return true
 	}
-	if (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0483 && cp <= 0x0489) ||
+	if cp < 0x0300 {
+		return false
+	}
+	if cp <= 0x20FF {
+		return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x0483 && cp <= 0x0489) ||
 			(cp >= 0x0591 && cp <= 0x05BD) || cp == 0x05BF || (cp >= 0x05C1 && cp <= 0x05C2) ||
 			(cp >= 0x05C4 && cp <= 0x05C5) || cp == 0x05C7 || (cp >= 0x0610 && cp <= 0x061A) ||
 			(cp >= 0x064B && cp <= 0x065F) || cp == 0x0670 || (cp >= 0x06D6 && cp <= 0x06DC) ||
@@ -129,11 +176,9 @@ fun IsZeroWidthCodepoint(cp: I64) -> Bool {
 			(cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) ||
 			(cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
 			(cp >= 0x2060 && cp <= 0x2064) || (cp >= 0x2066 && cp <= 0x206F) ||
-			(cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
-			(cp >= 0xFE20 && cp <= 0xFE2F) || cp == 0xFEFF || (cp >= 0xE0100 && cp <= 0xE01EF) {
-		return true
+			(cp >= 0x20D0 && cp <= 0x20FF)
 	}
-	false
+	(cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) || cp == 0xFEFF || (cp >= 0xE0100 && cp <= 0xE01EF)
 }
 
 @NoGC
@@ -141,36 +186,68 @@ fun IsWideCodepoint(cp: I64) -> Bool {
 	if cp < 0x1100 {
 		return false
 	}
-	if (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x231A && cp <= 0x231B) ||
-			(cp >= 0x2329 && cp <= 0x232A) || (cp >= 0x23E9 && cp <= 0x23F3) ||
-			(cp >= 0x23F8 && cp <= 0x23FA) || (cp >= 0x25FD && cp <= 0x25FE) ||
-			(cp >= 0x2614 && cp <= 0x2615) || (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267F ||
-			cp == 0x2693 || cp == 0x26A1 || (cp >= 0x26AA && cp <= 0x26AB) ||
-			(cp >= 0x26BD && cp <= 0x26BE) || (cp >= 0x26C4 && cp <= 0x26C5) || cp == 0x26CE ||
-			cp == 0x26D4 || cp == 0x26EA || (cp >= 0x26F2 && cp <= 0x26F3) || cp == 0x26F5 ||
-			cp == 0x26FA || cp == 0x26FD || cp == 0x2705 || (cp >= 0x270A && cp <= 0x270B) ||
-			cp == 0x2728 || cp == 0x274C || cp == 0x274E || (cp >= 0x2753 && cp <= 0x2755) ||
-			cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27B0 || cp == 0x27BF ||
-			(cp >= 0x2B1B && cp <= 0x2B1C) || cp == 0x2B50 || cp == 0x2B55 ||
-			(cp >= 0x2E80 && cp <= 0x303E) || (cp >= 0x3040 && cp <= 0x3247) ||
-			(cp >= 0x3250 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0xA4C6) ||
-			(cp >= 0xA960 && cp <= 0xA97C) || (cp >= 0xAC00 && cp <= 0xD7A3) ||
-			(cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE10 && cp <= 0xFE19) ||
+	if cp >= 0x4E00 && cp <= 0xA4C6 {
+		return true
+	}
+	if cp >= 0x2E80 && cp <= 0xD7A3 {
+		if cp <= 0x4DBF {
+			return cp != 0x303F && (cp < 0x3248 || cp > 0x324F)
+		}
+		return (cp >= 0xA960 && cp <= 0xA97C) || (cp >= 0xAC00 && cp <= 0xD7A3)
+	}
+	if cp >= 0x1F300 {
+		if cp <= 0x1FAFF {
+			return cp <= 0x1F64F || (cp >= 0x1F680 && cp <= 0x1F6FF) || (cp >= 0x1F900 && cp <= 0x1F9FF) || cp >= 0x1FA70
+		}
+		return (cp >= 0x20000 && cp <= 0x2FFFD) || (cp >= 0x30000 && cp <= 0x3FFFD)
+	}
+	if cp >= 0xF900 {
+		return (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE10 && cp <= 0xFE19) ||
 			(cp >= 0xFE30 && cp <= 0xFE6B) || (cp >= 0xFF01 && cp <= 0xFF60) ||
 			(cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1B000 && cp <= 0x1B122) ||
 			(cp >= 0x1B150 && cp <= 0x1B167) || cp == 0x1F004 || cp == 0x1F0CF || cp == 0x1F18E ||
-			(cp >= 0x1F191 && cp <= 0x1F19A) || (cp >= 0x1F200 && cp <= 0x1F251) ||
-			(cp >= 0x1F300 && cp <= 0x1F64F) || (cp >= 0x1F680 && cp <= 0x1F6FF) ||
-			(cp >= 0x1F900 && cp <= 0x1F9FF) || (cp >= 0x1FA70 && cp <= 0x1FAFF) ||
-			(cp >= 0x20000 && cp <= 0x2FFFD) || (cp >= 0x30000 && cp <= 0x3FFFD) {
-		return true
+			(cp >= 0x1F191 && cp <= 0x1F19A) || (cp >= 0x1F200 && cp <= 0x1F251)
 	}
-	false
+	(cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x231A && cp <= 0x231B) ||
+		(cp >= 0x2329 && cp <= 0x232A) || (cp >= 0x23E9 && cp <= 0x23F3) ||
+		(cp >= 0x23F8 && cp <= 0x23FA) || (cp >= 0x25FD && cp <= 0x25FE) ||
+		(cp >= 0x2614 && cp <= 0x2615) || (cp >= 0x2648 && cp <= 0x2653) || cp == 0x267F ||
+		cp == 0x2693 || cp == 0x26A1 || (cp >= 0x26AA && cp <= 0x26AB) ||
+		(cp >= 0x26BD && cp <= 0x26BE) || (cp >= 0x26C4 && cp <= 0x26C5) || cp == 0x26CE ||
+		cp == 0x26D4 || cp == 0x26EA || (cp >= 0x26F2 && cp <= 0x26F3) || cp == 0x26F5 ||
+		cp == 0x26FA || cp == 0x26FD || cp == 0x2705 || (cp >= 0x270A && cp <= 0x270B) ||
+		cp == 0x2728 || cp == 0x274C || cp == 0x274E || (cp >= 0x2753 && cp <= 0x2755) ||
+		cp == 0x2757 || (cp >= 0x2795 && cp <= 0x2797) || cp == 0x27B0 || cp == 0x27BF ||
+		(cp >= 0x2B1B && cp <= 0x2B1C) || cp == 0x2B50 || cp == 0x2B55
 }
 
 /// Returns the terminal column width of Unicode scalar `cp` (`0`, `1`, or `2`).
 @NoGC
 fun RuneWidth(cp: I64) -> I64 {
+	if cp >= 0x20 && cp < 0x7F {
+		return 1
+	}
+	if cp < 0x0300 {
+		if cp < 0x20 || (cp >= 0x7F && cp < 0xA0) {
+			return 0
+		}
+		return 1
+	}
+	if cp >= 0x4E00 && cp <= 0xA4C6 {
+		return 2
+	}
+	if cp >= 0x2E80 && cp <= 0xD7A3 {
+		if cp <= 0x4DBF {
+			if cp != 0x303F && (cp < 0x3248 || cp > 0x324F) {
+				return 2
+			}
+			return 1
+		}
+		if (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xA960 && cp <= 0xA97C) {
+			return 2
+		}
+		return 1
+	}
 	if IsZeroWidthCodepoint(cp) {
 		return 0
 	}
@@ -188,17 +265,54 @@ pub fun CharWidth(cp: I64) -> I64 {
 
 /// Strips ANSI CSI (`\u{1B}[...`) and OSC (`\u{1B}]...`) escape sequences from `s`.
 pub fun StripAnsi(s: String) -> String {
-	let n = s.Len()
-	let sb = StringBuilder.WithCapacity(n)
-	var i = 0
-	for i < n {
-		let nextIdx = ConsumeAnsiAt(s, i)
-		if nextIdx > i {
-			i = nextIdx
-		} else {
-			sb.AppendByte(s.ByteAt(i))
-			i += 1
+	let bs = s.Bytes()
+	let n = bs.Len()
+	// Zero-alloc fast path: if no ESC byte exists, return `s` unchanged.
+	var firstEsc: I64 = -1
+	var k: I64 = 0
+	if n >= 16 {
+		let vEsc = simd.U8x16.Splat(0x1Bu8)
+		for k + 16 <= n {
+			let m = simd.U8x16.LoadSlice(bs, k).EqMask(vEsc)
+			if m != 0u32 {
+				firstEsc = k + bits.TrailingZeros32(m) as I64
+				break
+			}
+			k += 16
 		}
+	}
+	if firstEsc < 0 {
+		for k < n {
+			if bs[k] == 0x1Bu8 {
+				firstEsc = k
+				break
+			}
+			k += 1
+		}
+	}
+	if firstEsc < 0 {
+		return s
+	}
+
+	let sb = StringBuilder.WithCapacity(n)
+	var runStart: I64 = 0
+	var i = firstEsc
+	for i < n {
+		if bs[i] == 0x1Bu8 {
+			let nextIdx = ConsumeAnsiBytesAt(bs, i)
+			if nextIdx > i {
+				if i > runStart {
+					sb.AppendSlice(bs[runStart..i])
+				}
+				i = nextIdx
+				runStart = i
+				continue
+			}
+		}
+		i += 1
+	}
+	if n > runStart {
+		sb.AppendSlice(bs[runStart..n])
 	}
 	sb.Build()
 }
@@ -210,19 +324,12 @@ pub fun StripAnsi(s: String) -> String {
 /// reset the tab stop column.
 @NoGC
 pub fun DisplayWidth(s: String) -> I64 {
-	let n = s.Len()
+	let bs = s.Bytes()
+	let n = bs.Len()
 	if n == 0 {
 		return 0
 	}
-	// Zero-allocation ASCII fast path: printable bytes with no ESC/tab/control advance 1 column each.
-	var fast: I64 = 0
-	for fast < n {
-		let b = s.ByteAt(fast)
-		if b < 0x20 as U8 || b >= 0x7F as U8 {
-			break
-		}
-		fast += 1
-	}
+	let fast = ScanPrintableAsciiPrefix(bs)
 	if fast == n {
 		return n
 	}
@@ -230,26 +337,115 @@ pub fun DisplayWidth(s: String) -> I64 {
 	var col: I64 = fast
 	var i = fast
 	for i < n {
-		let nextIdx = ConsumeAnsiAt(s, i)
-		if nextIdx > i {
-			i = nextIdx
-		} else {
-			let dec = DecodeUtf8At(s, i)
-			if dec.0 == 0x09 {
+		let b = bs[i]
+		if b >= 0x20u8 && b < 0x7Fu8 {
+			total += 1
+			col += 1
+			i += 1
+			continue
+		}
+		if b == 0x1Bu8 {
+			let nextIdx = ConsumeAnsiBytesAt(bs, i)
+			if nextIdx > i {
+				i = nextIdx
+				continue
+			}
+			i += 1
+			continue
+		}
+		if b < 0x80u8 {
+			if b == 0x09u8 {
 				let advance = TAB_STOP_WIDTH - col % TAB_STOP_WIDTH
 				total += advance
 				col += advance
-			} else {
-				let rw = RuneWidth(dec.0)
-				total += rw
-				if dec.0 == 0x0D || dec.0 == 0x0A {
-					col = 0
-				} else {
-					col += rw
-				}
+			} else if b == 0x0Du8 || b == 0x0Au8 {
+				col = 0
 			}
-			i += dec.1
+			i += 1
+			continue
 		}
+		// Fast path for CJK Unified Ideographs (U+4E00..=U+9FFF: UTF-8 0xE4 0xB8..0xBF or 0xE5..=0xE9).
+		if b >= 0xE4u8 && b <= 0xE9u8 && i + 2 < n {
+			let b1 = bs[i + 1]
+			let b2 = bs[i + 2]
+			if (b1 & 0xC0u8) == 0x80u8 && (b2 & 0xC0u8) == 0x80u8 && (b > 0xE4u8 || b1 >= 0xB8u8) {
+				total += 2
+				col += 2
+				i += 3
+				continue
+			}
+		}
+		let dec = DecodeUtf8BytesAt(bs, i)
+		let rw = RuneWidth(dec.0)
+		total += rw
+		col += rw
+		i += dec.1
+	}
+	total
+}
+
+/// Single-pass fused validator and visual width counter for simple single-line cells.
+/// Returns `>= 0` (exact visual width) if `s` has no `\r`, `\n`, `\t`, and no unclosed ANSI SGR;
+/// otherwise returns `-1` to signal fallback to the full multiline/tab/SGR preparation path.
+@NoGC
+fun ScanSimpleCellWidth(s: String) -> I64 {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	if n == 0 {
+		return 0
+	}
+	let fast = ScanPrintableAsciiPrefix(bs)
+	if fast == n {
+		return n
+	}
+	var total: I64 = fast
+	var openSgr = false
+	var i = fast
+	for i < n {
+		let b = bs[i]
+		if b >= 0x20u8 && b < 0x7Fu8 {
+			total += 1
+			i += 1
+			continue
+		}
+		if b == b'\n' || b == b'\r' || b == b'\t' {
+			return -1
+		}
+		if b == 0x1Bu8 {
+			let nextIdx = ConsumeAnsiBytesAt(bs, i)
+			if nextIdx > i {
+				let seqLen = nextIdx - i
+				if seqLen >= 3 && bs[i + 1] == b'[' && bs[nextIdx - 1] == b'm' {
+					let isReset = seqLen == 3 || (seqLen == 4 && bs[i + 2] == b'0') ||
+						(seqLen == 5 && bs[i + 2] == b'0' && bs[i + 3] == b'0')
+					openSgr = !isReset
+				}
+				i = nextIdx
+				continue
+			}
+			i += 1
+			continue
+		}
+		if b < 0x80u8 {
+			i += 1
+			continue
+		}
+		// Fast path for CJK Unified Ideographs (U+4E00..=U+9FFF: UTF-8 0xE4 0xB8..0xBF or 0xE5..=0xE9).
+		if b >= 0xE4u8 && b <= 0xE9u8 && i + 2 < n {
+			let b1 = bs[i + 1]
+			let b2 = bs[i + 2]
+			if (b1 & 0xC0u8) == 0x80u8 && (b2 & 0xC0u8) == 0x80u8 && (b > 0xE4u8 || b1 >= 0xB8u8) {
+				total += 2
+				i += 3
+				continue
+			}
+		}
+		let dec = DecodeUtf8BytesAt(bs, i)
+		total += RuneWidth(dec.0)
+		i += dec.1
+	}
+	if openSgr {
+		return -1
 	}
 	total
 }
@@ -257,18 +453,19 @@ pub fun DisplayWidth(s: String) -> I64 {
 /// Expands literal tab characters in `s` to spaces up to the next 4-column tab stop while
 /// preserving ANSI CSI/OSC escape sequences (which never advance the visual column).
 fun ExpandTabs(s: String) -> String {
-	let n = s.Len()
+	let bs = s.Bytes()
+	let n = bs.Len()
 	let sb = StringBuilder.WithCapacity(n + 16)
 	var i = 0
 	var col: I64 = 0
 	for i < n {
-		let nextIdx = ConsumeAnsiAt(s, i)
+		let nextIdx = ConsumeAnsiBytesAt(bs, i)
 		if nextIdx > i {
-			sb.Append(s.Slice(i, nextIdx))
+			sb.AppendSlice(bs[i..nextIdx])
 			i = nextIdx
 			continue
 		}
-		let dec = DecodeUtf8At(s, i)
+		let dec = DecodeUtf8BytesAt(bs, i)
 		if dec.0 == 0x09 {
 			let spaces = TAB_STOP_WIDTH - col % TAB_STOP_WIDTH
 			var k: I64 = 0
@@ -278,7 +475,7 @@ fun ExpandTabs(s: String) -> String {
 			}
 			col += spaces
 		} else {
-			sb.Append(s.Slice(i, i + dec.1))
+			sb.AppendSlice(bs[i..i + dec.1])
 			let rw = RuneWidth(dec.0)
 			if dec.0 == 0x0D || dec.0 == 0x0A {
 				col = 0
@@ -293,25 +490,30 @@ fun ExpandTabs(s: String) -> String {
 
 const SPACES_64: String = "                                                                "
 const DASHES_64: String = "----------------------------------------------------------------"
+const BOX_LIGHT_64: String = "────────────────────────────────────────────────────────────────"
+const BOX_HEAVY_64: String = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 @NoGC
 fun HasUnclosedSgr(s: String) -> Bool {
-	let n = s.Len()
+	let bs = s.Bytes()
+	let n = bs.Len()
 	var lineHasSgr = false
 	var i: I64 = 0
 	for i < n {
-		let nextIdx = ConsumeAnsiAt(s, i)
-		if nextIdx > i {
-			let seqLen = nextIdx - i
-			if seqLen >= 3 && s.ByteAt(i) == 0x1B as U8 && s.ByteAt(i + 1) == b'[' && s.ByteAt(nextIdx - 1) == b'm' {
-				let isReset = seqLen == 3 || (seqLen == 4 && s.ByteAt(i + 2) == b'0') ||
-					(seqLen == 5 && s.ByteAt(i + 2) == b'0' && s.ByteAt(i + 3) == b'0')
-				lineHasSgr = !isReset
+		if bs[i] == 0x1Bu8 {
+			let nextIdx = ConsumeAnsiBytesAt(bs, i)
+			if nextIdx > i {
+				let seqLen = nextIdx - i
+				if seqLen >= 3 && bs[i + 1] == b'[' && bs[nextIdx - 1] == b'm' {
+					let isReset = seqLen == 3 || (seqLen == 4 && bs[i + 2] == b'0') ||
+						(seqLen == 5 && bs[i + 2] == b'0' && bs[i + 3] == b'0')
+					lineHasSgr = !isReset
+				}
+				i = nextIdx
+				continue
 			}
-			i = nextIdx
-		} else {
-			i += 1
 		}
+		i += 1
 	}
 	lineHasSgr
 }
@@ -320,17 +522,22 @@ fun HasUnclosedSgr(s: String) -> Bool {
 /// Returns bitmask: 1 = has CR/LF, 2 = has tab, 4 = has ESC.
 @NoGC
 fun ScanCellFlags(s: String) -> I64 {
-	let n = s.Len()
+	let bs = s.Bytes()
+	let n = bs.Len()
+	let fast = ScanPrintableAsciiPrefix(bs)
+	if fast == n {
+		return 0
+	}
 	var flags: I64 = 0
-	var i: I64 = 0
+	var i = fast
 	for i < n {
-		let b = s.ByteAt(i)
+		let b = bs[i]
 		if b == b'\n' || b == b'\r' {
 			flags = flags | 1
 			return flags
 		} else if b == b'\t' {
 			flags = flags | 2
-		} else if b == 0x1B as U8 {
+		} else if b == 0x1Bu8 {
 			flags = flags | 4
 		}
 		i += 1
@@ -339,6 +546,10 @@ fun ScanCellFlags(s: String) -> I64 {
 }
 
 fun AppendSpaces(sb: StringBuilder, count: I64) {
+	if count == 1 {
+		sb.AppendByte(b' ')
+		return
+	}
 	var rem = count
 	for rem >= 64 {
 		sb.Append(SPACES_64)
@@ -349,14 +560,72 @@ fun AppendSpaces(sb: StringBuilder, count: I64) {
 	}
 }
 
-fun AppendDashes(sb: StringBuilder, count: I64) {
+fun AppendSpacesBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	if count == 1 {
+		dst.Push(b' ')
+		return
+	}
+	if count == 2 {
+		dst.Push(b' ')
+		dst.Push(b' ')
+		return
+	}
+	let sp = SPACES_64.Bytes()
 	var rem = count
 	for rem >= 64 {
-		sb.Append(DASHES_64)
+		dst.AppendSlice(sp)
 		rem -= 64
 	}
 	if rem > 0 {
-		sb.AppendSlice(DASHES_64.Bytes()[0..rem])
+		dst.AppendSlice(sp[0..rem])
+	}
+}
+
+fun AppendDashesBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let ds = DASHES_64.Bytes()
+	var rem = count
+	for rem >= 64 {
+		dst.AppendSlice(ds)
+		rem -= 64
+	}
+	if rem > 0 {
+		dst.AppendSlice(ds[0..rem])
+	}
+}
+
+fun AppendBoxLightBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let bx = BOX_LIGHT_64.Bytes()
+	var rem = count
+	for rem >= 64 {
+		dst.AppendSlice(bx)
+		rem -= 64
+	}
+	if rem > 0 {
+		dst.AppendSlice(bx[0..rem * 3])
+	}
+}
+
+fun AppendBoxHeavyBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let bx = BOX_HEAVY_64.Bytes()
+	var rem = count
+	for rem >= 64 {
+		dst.AppendSlice(bx)
+		rem -= 64
+	}
+	if rem > 0 {
+		dst.AppendSlice(bx[0..rem * 3])
 	}
 }
 
@@ -413,10 +682,11 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 	var pendingActiveSgr = false
 	var hasPendingAnsi = false
 	var curW: I64 = 0
-	let n = text.Len()
+	let bs = text.Bytes()
+	let n = bs.Len()
 	var i = 0
 	for i < n {
-		let nextIdx = ConsumeAnsiAt(text, i)
+		let nextIdx = ConsumeAnsiBytesAt(bs, i)
 		if nextIdx > i {
 			let seq = text.Slice(i, nextIdx)
 			pendingAnsi.Append(seq)
@@ -430,7 +700,7 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 			i = nextIdx
 			continue
 		}
-		let dec = DecodeUtf8At(text, i)
+		let dec = DecodeUtf8BytesAt(bs, i)
 		let rw = RuneWidth(dec.0)
 		if budget == 0 || curW + rw > budget {
 			break
@@ -441,7 +711,7 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 			activeSgr = pendingActiveSgr
 			hasPendingAnsi = false
 		}
-		sb.Append(text.Slice(i, i + dec.1))
+		sb.AppendSlice(bs[i..i + dec.1])
 		curW += rw
 		i += dec.1
 	}
@@ -460,15 +730,15 @@ pub fun Truncate(s: String, maxWidth: I64) -> String {
 /// preserving and closing active ANSI SGR sequences cleanly on each sub-line boundary.
 fun SplitCellLines(cell: String) -> List[String] {
 	let lines: List[String] = []
-	let n0 = cell.Len()
-	var lineSb = StringBuilder.WithCapacity(n0 + 8)
+	let bs = cell.Bytes()
+	let n = bs.Len()
+	var lineSb = StringBuilder.WithCapacity(n + 8)
 	var activeSgr = StringBuilder.WithCapacity(16)
 	var lineHasSgr = false
 	var needReopen = false
-	let n = cell.Len()
 	var i = 0
 	for i < n {
-		let ansiEnd = ConsumeAnsiAt(cell, i)
+		let ansiEnd = ConsumeAnsiBytesAt(bs, i)
 		if ansiEnd > i {
 			let seq = cell.Slice(i, ansiEnd)
 			if IsSgrSequence(seq) {
@@ -494,9 +764,9 @@ fun SplitCellLines(cell: String) -> List[String] {
 			i = ansiEnd
 			continue
 		}
-		let b = cell.ByteAt(i)
+		let b = bs[i]
 		if b == b'\r' || b == b'\n' {
-			if b == b'\r' && i + 1 < n && cell.ByteAt(i + 1) == b'\n' {
+			if b == b'\r' && i + 1 < n && bs[i + 1] == b'\n' {
 				i += 1
 			}
 			if lineHasSgr {
@@ -504,7 +774,7 @@ fun SplitCellLines(cell: String) -> List[String] {
 				lineHasSgr = false
 			}
 			lines.Push(lineSb.Build())
-			lineSb = StringBuilder.WithCapacity(n0 + 8)
+			lineSb = StringBuilder.WithCapacity(n + 8)
 			needReopen = activeSgr.Len() > 0
 			i += 1
 			continue
