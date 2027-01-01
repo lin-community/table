@@ -1,0 +1,361 @@
+//! Tab expansion, fast byte-run appenders, ANSI-safe padding, truncation,
+//! and multi-line cell splitting for `table`.
+
+import std.strings
+
+const SPACES_64: String = "                                                                "
+const DASHES_64: String = "----------------------------------------------------------------"
+const BOX_LIGHT_64: String = "────────────────────────────────────────────────────────────────"
+const BOX_HEAVY_64: String = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+/// Expands literal tab characters in `s` to spaces up to the next 4-column tab stop while
+/// preserving ANSI CSI/OSC escape sequences (which never advance the visual column).
+fun ExpandTabs(s: String) -> String {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	let sb = StringBuilder.WithCapacity(n + 16)
+	var i = 0
+	var col: I64 = 0
+	for i < n {
+		let nextIdx = ConsumeAnsiBytesAt(bs, i)
+		if nextIdx > i {
+			sb.AppendSlice(bs[i..nextIdx])
+			i = nextIdx
+			continue
+		}
+		let dec = DecodeUtf8BytesAt(bs, i)
+		if dec.0 == 0x09 {
+			let spaces = TAB_STOP_WIDTH - col % TAB_STOP_WIDTH
+			var k: I64 = 0
+			for k < spaces {
+				sb.AppendByte(b' ')
+				k += 1
+			}
+			col += spaces
+		} else {
+			sb.AppendSlice(bs[i..i + dec.1])
+			let rw = RuneWidth(dec.0)
+			if dec.0 == 0x0D || dec.0 == 0x0A {
+				col = 0
+			} else {
+				col += rw
+			}
+		}
+		i += dec.1
+	}
+	sb.Build()
+}
+
+fun AppendSpaces(sb: StringBuilder, count: I64) {
+	if count == 1 {
+		sb.AppendByte(b' ')
+		return
+	}
+	var rem = count
+	for rem >= 64 {
+		sb.Append(SPACES_64)
+		rem -= 64
+	}
+	if rem > 0 {
+		sb.AppendSlice(SPACES_64.Bytes()[0..rem])
+	}
+}
+
+fun AppendStrBytes(dst: List[U8], s: String) {
+	if s.Len() > 0 {
+		dst.AppendSlice(s.Bytes())
+	}
+}
+
+fun AppendSpacesBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	if count == 1 {
+		dst.Push(b' ')
+		return
+	}
+	if count == 2 {
+		dst.Push(b' ')
+		dst.Push(b' ')
+		return
+	}
+	let sp = SPACES_64.Bytes()
+	var rem = count
+	for rem >= 64 {
+		dst.AppendSlice(sp)
+		rem -= 64
+	}
+	if rem > 0 {
+		dst.AppendSlice(sp[0..rem])
+	}
+}
+
+fun AppendDashesBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let ds = DASHES_64.Bytes()
+	var rem = count
+	for rem >= 64 {
+		dst.AppendSlice(ds)
+		rem -= 64
+	}
+	if rem > 0 {
+		dst.AppendSlice(ds[0..rem])
+	}
+}
+
+fun AppendBoxLightBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let bx = BOX_LIGHT_64.Bytes()
+	var rem = count
+	for rem >= 64 {
+		dst.AppendSlice(bx)
+		rem -= 64
+	}
+	if rem > 0 {
+		dst.AppendSlice(bx[0..rem * 3])
+	}
+}
+
+fun AppendBoxHeavyBytes(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let bx = BOX_HEAVY_64.Bytes()
+	var rem = count
+	for rem >= 64 {
+		dst.AppendSlice(bx)
+		rem -= 64
+	}
+	if rem > 0 {
+		dst.AppendSlice(bx[0..rem * 3])
+	}
+}
+
+fun AppendHorizRun(dst: List[U8], count: I64, horizKind: U8, horiz: String) {
+	if horizKind == 0u8 {
+		AppendDashesBytes(dst, count)
+	} else if horizKind == 1u8 {
+		AppendBoxLightBytes(dst, count)
+	} else if horizKind == 2u8 {
+		AppendBoxHeavyBytes(dst, count)
+	} else {
+		var k: I64 = 0
+		for k < count {
+			AppendStrBytes(dst, horiz)
+			k += 1
+		}
+	}
+}
+
+fun AppendHorizontalBorderBytes(
+	dst: List[U8],
+	colWidths: Slice[I64],
+	padding: I64,
+	left: String,
+	mid: String,
+	right: String,
+	horizKind: U8,
+	horiz: String,
+) {
+	AppendStrBytes(dst, left)
+	var c: I64 = 0
+	let numCols = colWidths.Len()
+	for c < numCols {
+		if c > 0 {
+			AppendStrBytes(dst, mid)
+		}
+		AppendHorizRun(dst, colWidths[c] + padding * 2, horizKind, horiz)
+		c += 1
+	}
+	AppendStrBytes(dst, right)
+}
+
+fun AppendPaddedCellCode(dst: List[U8], text: String, textW: I64, targetW: I64, alignCode: U8) {
+	let diff = targetW - textW
+	if diff <= 0 {
+		AppendStrBytes(dst, text)
+		return
+	}
+	if alignCode == 0u8 {
+		AppendStrBytes(dst, text)
+		AppendSpacesBytes(dst, diff)
+	} else if alignCode == 2u8 {
+		AppendSpacesBytes(dst, diff)
+		AppendStrBytes(dst, text)
+	} else {
+		let leftPad = diff / 2
+		AppendSpacesBytes(dst, leftPad)
+		AppendStrBytes(dst, text)
+		AppendSpacesBytes(dst, diff - leftPad)
+	}
+}
+
+/// Pads `s` with ASCII spaces to reach visual `width` using `align` (`Left`, `Center`, `Right`).
+/// Literal tabs in `s` are first expanded to the next 4-column tab stop, so the returned string
+/// contains no raw tabs. If `DisplayWidth(s) >= width`, returns `s` unchanged (expanded if it
+/// contained tabs).
+pub fun Pad(s: String, width: I64, align: Align) -> String {
+	let text = if s.Contains("\t") { ExpandTabs(s) } else { s }
+	let w = DisplayWidth(text)
+	if w >= width || width <= 0 {
+		return text
+	}
+	let diff = width - w
+	let sb = StringBuilder.WithCapacity(text.Len() + diff)
+	match align {
+		.Left => {
+			sb.Append(text)
+			AppendSpaces(sb, diff)
+		}
+		.Right => {
+			AppendSpaces(sb, diff)
+			sb.Append(text)
+		}
+		.Center => {
+			let leftPad = diff / 2
+			AppendSpaces(sb, leftPad)
+			sb.Append(text)
+			AppendSpaces(sb, diff - leftPad)
+		}
+	}
+	sb.Build()
+}
+
+/// Truncates `s` to at most `maxWidth` visual terminal columns using `"..."` (or `"."` / `".."`
+/// when `maxWidth < 3`), without splitting UTF-8 codepoints or leaking unclosed ANSI SGR styles.
+/// Literal tabs are expanded to 4-column tab stops first, so the result uses spaces rather than
+/// raw tabs and tab expansion counts against `maxWidth`.
+pub fun Truncate(s: String, maxWidth: I64) -> String {
+	if maxWidth <= 0 {
+		return ""
+	}
+	let text = if s.Contains("\t") { ExpandTabs(s) } else { s }
+	if DisplayWidth(text) <= maxWidth {
+		return text
+	}
+	let ellipsisLen = if maxWidth >= 3 { 3 } else { maxWidth }
+	let ellipsis = ".".Repeat(ellipsisLen)
+	let budget = maxWidth - ellipsisLen
+
+	let sb = StringBuilder.WithCapacity(maxWidth + 16)
+	var pendingAnsi = StringBuilder.WithCapacity(16)
+	var activeSgr = false
+	var pendingActiveSgr = false
+	var hasPendingAnsi = false
+	var curW: I64 = 0
+	let bs = text.Bytes()
+	let n = bs.Len()
+	var i = 0
+	for i < n {
+		let nextIdx = ConsumeAnsiBytesAt(bs, i)
+		if nextIdx > i {
+			let seq = text.Slice(i, nextIdx)
+			pendingAnsi.Append(seq)
+			if !hasPendingAnsi {
+				pendingActiveSgr = activeSgr
+				hasPendingAnsi = true
+			}
+			if IsSgrSequence(seq) {
+				pendingActiveSgr = !IsAnsiReset(seq)
+			}
+			i = nextIdx
+			continue
+		}
+		let dec = DecodeUtf8BytesAt(bs, i)
+		let rw = RuneWidth(dec.0)
+		if budget == 0 || curW + rw > budget {
+			break
+		}
+		if hasPendingAnsi {
+			sb.Append(pendingAnsi.Build())
+			pendingAnsi = StringBuilder.New()
+			activeSgr = pendingActiveSgr
+			hasPendingAnsi = false
+		}
+		sb.AppendSlice(bs[i..i + dec.1])
+		curW += rw
+		i += dec.1
+	}
+	if budget == 0 && hasPendingAnsi && pendingActiveSgr {
+		sb.Append(pendingAnsi.Build())
+		activeSgr = true
+	}
+	sb.Append(ellipsis)
+	if activeSgr {
+		sb.Append("\x1B[0m")
+	}
+	sb.Build()
+}
+
+/// Splits a cell string on `\n` (normalizing `\r\n` and `\r`) into visual sub-lines,
+/// preserving and closing active ANSI SGR sequences cleanly on each sub-line boundary.
+fun SplitCellLines(cell: String) -> List[String] {
+	let lines: List[String] = []
+	let bs = cell.Bytes()
+	let n = bs.Len()
+	var lineSb = StringBuilder.WithCapacity(n + 8)
+	var activeSgr = StringBuilder.WithCapacity(16)
+	var lineHasSgr = false
+	var needReopen = false
+	var i = 0
+	for i < n {
+		let ansiEnd = ConsumeAnsiBytesAt(bs, i)
+		if ansiEnd > i {
+			let seq = cell.Slice(i, ansiEnd)
+			if IsSgrSequence(seq) {
+				if IsAnsiReset(seq) {
+					if !needReopen {
+						lineSb.Append(seq)
+						lineHasSgr = false
+					}
+					activeSgr = StringBuilder.New()
+					needReopen = false
+				} else {
+					if needReopen && activeSgr.Len() > 0 {
+						lineSb.Append(activeSgr.Build())
+						needReopen = false
+					}
+					lineSb.Append(seq)
+					activeSgr.Append(seq)
+					lineHasSgr = true
+				}
+			} else {
+				lineSb.Append(seq)
+			}
+			i = ansiEnd
+			continue
+		}
+		let b = bs[i]
+		if b == b'\r' || b == b'\n' {
+			if b == b'\r' && i + 1 < n && bs[i + 1] == b'\n' {
+				i += 1
+			}
+			if lineHasSgr {
+				lineSb.Append("\x1B[0m")
+				lineHasSgr = false
+			}
+			lines.Push(lineSb.Build())
+			lineSb = StringBuilder.WithCapacity(n + 8)
+			needReopen = activeSgr.Len() > 0
+			i += 1
+			continue
+		}
+		if needReopen && activeSgr.Len() > 0 {
+			lineSb.Append(activeSgr.Build())
+			lineHasSgr = true
+			needReopen = false
+		}
+		lineSb.AppendByte(b)
+		i += 1
+	}
+	if lineHasSgr {
+		lineSb.Append("\x1B[0m")
+	}
+	lines.Push(lineSb.Build())
+	lines
+}

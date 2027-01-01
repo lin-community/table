@@ -1,0 +1,116 @@
+//! Horizontal alignment, built-in table border presets, and border glyphs for `table`.
+
+/// Horizontal cell alignment within a table column or padded text span.
+pub enum Align {
+	Left
+	Center
+	Right
+}
+
+/// Built-in table border and layout presets.
+pub enum Style {
+	Ascii
+	Rounded
+	Sharp
+	Heavy
+	Markdown
+	Compact
+}
+
+struct BorderChars {
+	topLeft: String
+	topMid: String
+	topRight: String
+	midLeft: String
+	midMid: String
+	midRight: String
+	botLeft: String
+	botMid: String
+	botRight: String
+	horiz: String
+	vert: String
+	horizKind: U8
+}
+
+fun BorderForStyle(style: Style) -> BorderChars {
+	match style {
+		.Ascii => BorderChars{
+			topLeft: "+"
+			topMid: "+"
+			topRight: "+"
+			midLeft: "+"
+			midMid: "+"
+			midRight: "+"
+			botLeft: "+"
+			botMid: "+"
+			botRight: "+"
+			horiz: "-"
+			vert: "|"
+			horizKind: 0u8
+		}
+		.Rounded => BorderChars{
+			topLeft: "╭"
+			topMid: "┬"
+			topRight: "╮"
+			midLeft: "├"
+			midMid: "┼"
+			midRight: "┤"
+			botLeft: "╰"
+			botMid: "┴"
+			botRight: "╯"
+			horiz: "─"
+			vert: "│"
+			horizKind: 1u8
+		}
+		.Sharp => BorderChars{
+			topLeft: "┌"
+			topMid: "┬"
+			topRight: "┐"
+			midLeft: "├"
+			midMid: "┼"
+			midRight: "┤"
+			botLeft: "└"
+			botMid: "┴"
+			botRight: "┘"
+			horiz: "─"
+			vert: "│"
+			horizKind: 1u8
+		}
+		.Heavy => BorderChars{
+			topLeft: "┏"
+			topMid: "┳"
+			topRight: "┓"
+			midLeft: "┣"
+			midMid: "╋"
+			midRight: "┫"
+			botLeft: "┗"
+			botMid: "┻"
+			botRight: "┛"
+			horiz: "━"
+			vert: "┃"
+			horizKind: 2u8
+		}
+		.Markdown | .Compact => BorderChars{
+			topLeft: ""
+			topMid: ""
+			topRight: ""
+			midLeft: ""
+			midMid: ""
+			midRight: ""
+			botLeft: ""
+			botMid: ""
+			botRight: ""
+			horiz: "-"
+			vert: "|"
+			horizKind: 0u8
+		}
+	}
+}
+
+fun AlignToCode(a: Align) -> U8 {
+	match a {
+		.Left => 0u8
+		.Center => 1u8
+		.Right => 2u8
+	}
+}

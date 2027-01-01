@@ -1,0 +1,206 @@
+//! SIMD printable-ASCII scanning, ANSI CSI/OSC escape sequence parsing, and UTF-8 scalar decoding.
+
+import core.bits
+import core.simd
+
+/// Scans the leading contiguous printable ASCII prefix (`0x20..=0x7E`) of `bs`
+/// using portable 16-byte `core.simd.U8x16` vectors (`0 unsafe`).
+@NoGC
+fun ScanPrintableAsciiPrefix(bs: Slice[U8]) -> I64 {
+	let n = bs.Len()
+	var i: I64 = 0
+	if n >= 16 {
+		let vLow = simd.U8x16.Splat(0x20u8)
+		let vHigh = simd.U8x16.Splat(0x7Eu8)
+		for i + 16 <= n {
+			let v = simd.U8x16.LoadSlice(bs, i)
+			let m = v.Max(vLow).Min(vHigh).EqMask(v)
+			if m != 0xFFFFu32 {
+				return i + bits.TrailingZeros32(~m & 0xFFFFu32) as I64
+			}
+			i += 16
+		}
+	}
+	for i < n {
+		let b = bs[i]
+		if b < 0x20u8 || b >= 0x7Fu8 {
+			return i
+		}
+		i += 1
+	}
+	n
+}
+
+/// If an ANSI CSI (`ESC [`) or OSC (`ESC ]`) escape sequence starts at byte `idx` in `bs`,
+/// returns the byte index immediately following the sequence; otherwise returns `idx`.
+@NoGC
+fun ConsumeAnsiBytesAt(bs: Slice[U8], idx: I64) -> I64 {
+	let n = bs.Len()
+	if idx + 1 >= n || bs[idx] != 0x1Bu8 {
+		return idx
+	}
+	let next = bs[idx + 1]
+	if next == b'[' {
+		var j = idx + 2
+		for j < n {
+			let b = bs[j]
+			j += 1
+			if b >= 0x40u8 && b <= 0x7Eu8 {
+				break
+			}
+		}
+		return j
+	}
+	if next == b']' {
+		var j = idx + 2
+		for j < n {
+			let b = bs[j]
+			if b == 0x07u8 {
+				j += 1
+				break
+			}
+			if b == 0x1Bu8 && j + 1 < n && bs[j + 1] == b'\\' {
+				j += 2
+				break
+			}
+			j += 1
+		}
+		return j
+	}
+	idx
+}
+
+/// If an ANSI CSI (`ESC [`) or OSC (`ESC ]`) escape sequence starts at byte `idx`,
+/// returns the byte index immediately following the sequence; otherwise returns `idx`.
+@NoGC
+fun ConsumeAnsiAt(s: String, idx: I64) -> I64 {
+	ConsumeAnsiBytesAt(s.Bytes(), idx)
+}
+
+fun IsSgrSequence(seq: String) -> Bool {
+	seq.Len() >= 3 && seq.ByteAt(0) == 0x1Bu8 && seq.ByteAt(1) == b'[' && seq.ByteAt(seq.Len() - 1) == b'm'
+}
+
+fun IsAnsiReset(seq: String) -> Bool {
+	seq == "\x1B[0m" || seq == "\x1B[m" || seq == "\x1B[00m"
+}
+
+/// Decodes one UTF-8 scalar at byte offset `idx` in `bs`, returning `.(codepoint, byteLen)`.
+/// Invalid or truncated byte sequences yield `(0xFFFD, 1)` without panicking.
+@NoGC
+fun DecodeUtf8BytesAt(bs: Slice[U8], idx: I64) -> struct(I64, I64) {
+	let n = bs.Len()
+	let b0 = bs[idx]
+	if b0 < 0x80u8 {
+		return .(b0 as I64, 1)
+	}
+	if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
+		if idx + 2 >= n {
+			return .(0xFFFD, 1)
+		}
+		let b1 = bs[idx + 1]
+		let b2 = bs[idx + 2]
+		if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 {
+			return .(0xFFFD, 1)
+		}
+		if b0 == 0xE0u8 && b1 < 0xA0u8 {
+			return .(0xFFFD, 1)
+		}
+		if b0 == 0xEDu8 && b1 >= 0xA0u8 {
+			return .(0xFFFD, 1)
+		}
+		let cp = (((b0 as I64) & 0x0F) << 12) | (((b1 as I64) & 0x3F) << 6) | ((b2 as I64) & 0x3F)
+		return .(cp, 3)
+	}
+	if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
+		if idx + 1 >= n {
+			return .(0xFFFD, 1)
+		}
+		let b1 = bs[idx + 1]
+		if (b1 & 0xC0u8) != 0x80u8 {
+			return .(0xFFFD, 1)
+		}
+		let cp = (((b0 as I64) & 0x1F) << 6) | ((b1 as I64) & 0x3F)
+		return .(cp, 2)
+	}
+	if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
+		if idx + 3 >= n {
+			return .(0xFFFD, 1)
+		}
+		let b1 = bs[idx + 1]
+		let b2 = bs[idx + 2]
+		let b3 = bs[idx + 3]
+		if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 || (b3 & 0xC0u8) != 0x80u8 {
+			return .(0xFFFD, 1)
+		}
+		if b0 == 0xF0u8 && b1 < 0x90u8 {
+			return .(0xFFFD, 1)
+		}
+		if b0 == 0xF4u8 && b1 > 0x8Fu8 {
+			return .(0xFFFD, 1)
+		}
+		let cp = (((b0 as I64) & 0x07) << 18) | (((b1 as I64) & 0x3F) << 12) |
+			(((b2 as I64) & 0x3F) << 6) | ((b3 as I64) & 0x3F)
+		return .(cp, 4)
+	}
+	.(0xFFFD, 1)
+}
+
+/// Decodes one UTF-8 scalar at byte offset `idx`, returning `.(codepoint, byteLen)`.
+/// Invalid or truncated byte sequences yield `(0xFFFD, 1)` without panicking.
+@NoGC
+fun DecodeUtf8At(s: String, idx: I64) -> struct(I64, I64) {
+	DecodeUtf8BytesAt(s.Bytes(), idx)
+}
+
+@NoGC
+fun HasUnclosedSgr(s: String) -> Bool {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	var lineHasSgr = false
+	var i: I64 = 0
+	for i < n {
+		if bs[i] == 0x1Bu8 {
+			let nextIdx = ConsumeAnsiBytesAt(bs, i)
+			if nextIdx > i {
+				let seqLen = nextIdx - i
+				if seqLen >= 3 && bs[i + 1] == b'[' && bs[nextIdx - 1] == b'm' {
+					let isReset = seqLen == 3 || (seqLen == 4 && bs[i + 2] == b'0') ||
+						(seqLen == 5 && bs[i + 2] == b'0' && bs[i + 3] == b'0')
+					lineHasSgr = !isReset
+				}
+				i = nextIdx
+				continue
+			}
+		}
+		i += 1
+	}
+	lineHasSgr
+}
+
+/// Single-pass check for `\n`, `\r`, `\t`, `\x1B`.
+/// Returns bitmask: 1 = has CR/LF, 2 = has tab, 4 = has ESC.
+@NoGC
+fun ScanCellFlags(s: String) -> I64 {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	let fast = ScanPrintableAsciiPrefix(bs)
+	if fast == n {
+		return 0
+	}
+	var flags: I64 = 0
+	var i = fast
+	for i < n {
+		let b = bs[i]
+		if b == b'\n' || b == b'\r' {
+			flags = flags | 1
+			return flags
+		} else if b == b'\t' {
+			flags = flags | 2
+		} else if b == 0x1Bu8 {
+			flags = flags | 4
+		}
+		i += 1
+	}
+	flags
+}

@@ -1,0 +1,321 @@
+//! Prepared cell layout and row byte-emission helpers for `Table`.
+
+/// Prepared cell lines with precomputed visual widths (single-pass width collection).
+struct PreparedCell {
+	isSingle: Bool
+	single: String
+	singleW: I64
+	lines: List[String]
+	widths: List[I64]
+	maxWidth: I64
+}
+
+/// Prepared row cells with cached row height.
+struct PreparedRow {
+	cells: List[PreparedCell]
+	height: I64
+}
+
+def Table {
+	fun PrepareRowCells(self, rawRow: List[String], numCols: I64) -> PreparedRow {
+		let cells = List[PreparedCell].WithCapacity(numCols)
+		var rowHeight: I64 = 1
+		var c: I64 = 0
+		for c < numCols {
+			let cellText = if c < rawRow.Len() { rawRow[c] } else { "" }
+			let maxW = self.maxColWidths.GetOr(c, 0)
+			let flags = ScanCellFlags(cellText)
+			if (flags & 1) == 0 {
+				let withClosedSgr = if (flags & 4) != 0 && HasUnclosedSgr(cellText) {
+					cellText + "\x1B[0m"
+				} else {
+					cellText
+				}
+				let renderedLn = if (flags & 2) != 0 {
+					ExpandTabs(withClosedSgr)
+				} else {
+					withClosedSgr
+				}
+				let w0 = DisplayWidth(renderedLn)
+				if maxW > 0 && w0 > maxW {
+					let cut = Truncate(renderedLn, maxW)
+					let cw = DisplayWidth(cut)
+					cells.Push(PreparedCell{
+						isSingle: true
+						single: cut
+						singleW: cw
+						lines: []
+						widths: []
+						maxWidth: cw
+					})
+				} else {
+					cells.Push(PreparedCell{
+						isSingle: true
+						single: renderedLn
+						singleW: w0
+						lines: []
+						widths: []
+						maxWidth: w0
+					})
+				}
+				c += 1
+				continue
+			}
+			let splitLines = SplitCellLines(cellText)
+			let lines = List[String].WithCapacity(splitLines.Len())
+			let widths = List[I64].WithCapacity(splitLines.Len())
+			var maxCellW: I64 = 0
+			for ln in splitLines {
+				let renderedLn = if ln.Contains("\t") {
+					ExpandTabs(ln)
+				} else {
+					ln
+				}
+				let w0 = DisplayWidth(renderedLn)
+				if maxW > 0 && w0 > maxW {
+					let cut = Truncate(renderedLn, maxW)
+					let cw = DisplayWidth(cut)
+					lines.Push(cut)
+					widths.Push(cw)
+					if cw > maxCellW {
+						maxCellW = cw
+					}
+				} else {
+					lines.Push(renderedLn)
+					widths.Push(w0)
+					if w0 > maxCellW {
+						maxCellW = w0
+					}
+				}
+			}
+			if lines.Len() > rowHeight {
+				rowHeight = lines.Len()
+			}
+			cells.Push(PreparedCell{
+				isSingle: false
+				single: ""
+				singleW: 0
+				lines: lines
+				widths: widths
+				maxWidth: maxCellW
+			})
+			c += 1
+		}
+		PreparedRow{ cells: cells; height: rowHeight }
+	}
+
+	fun UpdateColWidths(colWidths: List[I64], preparedRow: PreparedRow) {
+		var c: I64 = 0
+		for c < preparedRow.cells.Len() {
+			let cell = preparedRow.cells[c]
+			if cell.maxWidth > colWidths[c] {
+				colWidths.Set(c, cell.maxWidth)
+			}
+			c += 1
+		}
+	}
+
+	fun AppendMarkdownAlignLineBytes(self, dst: List[U8], colWidths: Slice[I64], aligns: Slice[U8]) {
+		dst.Push(b'|')
+		var c: I64 = 0
+		for c < colWidths.Len() {
+			let w = colWidths[c]
+			AppendSpacesBytes(dst, self.padding)
+			let ac = aligns[c]
+			if ac == 0u8 {
+				dst.Push(b':')
+				AppendDashesBytes(dst, w - 1)
+			} else if ac == 1u8 {
+				dst.Push(b':')
+				AppendDashesBytes(dst, w - 2)
+				dst.Push(b':')
+			} else {
+				AppendDashesBytes(dst, w - 1)
+				dst.Push(b':')
+			}
+			AppendSpacesBytes(dst, self.padding)
+			dst.Push(b'|')
+			c += 1
+		}
+	}
+
+	fun EmitSimpleRowBytes(
+		self,
+		dst: List[U8],
+		rawRow: List[String],
+		widths: Slice[I64],
+		widthOffset: I64,
+		colWidths: Slice[I64],
+		aligns: Slice[U8],
+		vert: String,
+		compact: Bool,
+	) {
+		let numCols = colWidths.Len()
+		let rawLen = rawRow.Len()
+		let pad = self.padding
+		if compact {
+			var c: I64 = 0
+			for c < numCols {
+				if c > 0 {
+					AppendSpacesBytes(dst, pad * 2)
+				}
+				let cellText = if c < rawLen { rawRow[c] } else { "" }
+				AppendPaddedCellCode(dst, cellText, widths[widthOffset + c], colWidths[c], aligns[c])
+				c += 1
+			}
+			return
+		}
+		let vertBytes = vert.Bytes()
+		let vLen = vertBytes.Len()
+		if vLen == 3 {
+			let v0 = vertBytes[0]
+			let v1 = vertBytes[1]
+			let v2 = vertBytes[2]
+			dst.Push(v0)
+			dst.Push(v1)
+			dst.Push(v2)
+			var c: I64 = 0
+			for c < numCols {
+				let cellText = if c < rawLen { rawRow[c] } else { "" }
+				if pad == 1 {
+					dst.Push(b' ')
+				} else if pad > 1 {
+					AppendSpacesBytes(dst, pad)
+				}
+				AppendPaddedCellCode(dst, cellText, widths[widthOffset + c], colWidths[c], aligns[c])
+				if pad == 1 {
+					dst.Push(b' ')
+				} else if pad > 1 {
+					AppendSpacesBytes(dst, pad)
+				}
+				dst.Push(v0)
+				dst.Push(v1)
+				dst.Push(v2)
+				c += 1
+			}
+		} else if vLen == 1 {
+			let v0 = vertBytes[0]
+			dst.Push(v0)
+			var c: I64 = 0
+			for c < numCols {
+				let cellText = if c < rawLen { rawRow[c] } else { "" }
+				if pad == 1 {
+					dst.Push(b' ')
+				} else if pad > 1 {
+					AppendSpacesBytes(dst, pad)
+				}
+				AppendPaddedCellCode(dst, cellText, widths[widthOffset + c], colWidths[c], aligns[c])
+				if pad == 1 {
+					dst.Push(b' ')
+				} else if pad > 1 {
+					AppendSpacesBytes(dst, pad)
+				}
+				dst.Push(v0)
+				c += 1
+			}
+		} else {
+			dst.AppendSlice(vertBytes)
+			var c: I64 = 0
+			for c < numCols {
+				let cellText = if c < rawLen { rawRow[c] } else { "" }
+				if pad == 1 {
+					dst.Push(b' ')
+				} else if pad > 1 {
+					AppendSpacesBytes(dst, pad)
+				}
+				AppendPaddedCellCode(dst, cellText, widths[widthOffset + c], colWidths[c], aligns[c])
+				if pad == 1 {
+					dst.Push(b' ')
+				} else if pad > 1 {
+					AppendSpacesBytes(dst, pad)
+				}
+				dst.AppendSlice(vertBytes)
+				c += 1
+			}
+		}
+	}
+
+	fun EmitEmptyMarkdownHeaderBytes(self, dst: List[U8], colWidths: Slice[I64]) {
+		let numCols = colWidths.Len()
+		let pad = self.padding
+		dst.Push(b'|')
+		var c: I64 = 0
+		for c < numCols {
+			AppendSpacesBytes(dst, colWidths[c] + pad * 2)
+			dst.Push(b'|')
+			c += 1
+		}
+	}
+
+	fun EmitPreparedRowBytes(
+		self,
+		dst: List[U8],
+		preparedRow: PreparedRow,
+		colWidths: Slice[I64],
+		aligns: Slice[U8],
+		vert: String,
+		compact: Bool,
+	) {
+		let height = preparedRow.height
+		let numCols = colWidths.Len()
+		let pad = self.padding
+		let vertBytes = vert.Bytes()
+		var subIdx: I64 = 0
+		for subIdx < height {
+			if subIdx > 0 {
+				dst.Push(b'\n')
+			}
+			if compact {
+				var c: I64 = 0
+				for c < numCols {
+					if c > 0 {
+						AppendSpacesBytes(dst, pad * 2)
+					}
+					let cell = preparedRow.cells[c]
+					let lineStr = if cell.isSingle {
+						if subIdx == 0 { cell.single } else { "" }
+					} else if subIdx < cell.lines.Len() {
+						cell.lines[subIdx]
+					} else {
+						""
+					}
+					let lineW = if cell.isSingle {
+						if subIdx == 0 { cell.singleW } else { 0 }
+					} else if subIdx < cell.widths.Len() {
+						cell.widths[subIdx]
+					} else {
+						0
+					}
+					AppendPaddedCellCode(dst, lineStr, lineW, colWidths[c], aligns[c])
+					c += 1
+				}
+			} else {
+				dst.AppendSlice(vertBytes)
+				var c: I64 = 0
+				for c < numCols {
+					let cell = preparedRow.cells[c]
+					let lineStr = if cell.isSingle {
+						if subIdx == 0 { cell.single } else { "" }
+					} else if subIdx < cell.lines.Len() {
+						cell.lines[subIdx]
+					} else {
+						""
+					}
+					let lineW = if cell.isSingle {
+						if subIdx == 0 { cell.singleW } else { 0 }
+					} else if subIdx < cell.widths.Len() {
+						cell.widths[subIdx]
+					} else {
+						0
+					}
+					AppendSpacesBytes(dst, pad)
+					AppendPaddedCellCode(dst, lineStr, lineW, colWidths[c], aligns[c])
+					AppendSpacesBytes(dst, pad)
+					dst.AppendSlice(vertBytes)
+					c += 1
+				}
+			}
+			subIdx += 1
+		}
+	}
+}

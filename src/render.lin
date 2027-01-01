@@ -1,0 +1,327 @@
+//! Public rendering entrypoints (`RenderInto`, `Render`, `ToString`, `Format`) for `table`.
+
+def Table {
+	/// Renders the table UTF-8 bytes directly into `out` (replacing its contents).
+	/// For single-line tables up to 32 columns and 512 total cells without max-width truncation,
+	/// runs with zero heap allocations when `out` has sufficient capacity.
+	pub fun RenderInto(self, var out: List[U8]) {
+		if !self.hasHeaders && self.rows.Len() == 0 && !self.hasFooter {
+			out.Clear()
+			return
+		}
+		let numCols = self.ColumnCount()
+		if numCols == 0 {
+			out.Clear()
+			return
+		}
+
+		let numBody = self.rows.Len()
+		var totalGridRows = numBody
+		if self.hasHeaders {
+			totalGridRows += 1
+		}
+		if self.hasFooter {
+			totalGridRows += 1
+		}
+		let totalCells = totalGridRows * numCols
+
+		// Zero-allocation stack fast path for simple single-line tables (`<= 32` cols, `<= 512` cells).
+		if self.maxColWidths.Len() == 0 && numCols <= 32 && totalCells <= 512 {
+			var colWidthsArr: Array[I64, 32] = Array.Zero()
+			var alignsArr: Array[U8, 32] = Array.Zero()
+			var flatWidthsArr: Array[I64, 512] = Array.Zero()
+			var c: I64 = 0
+			for c < numCols {
+				alignsArr[c] = AlignToCode(self.AlignForCol(c))
+				c += 1
+			}
+			var allSimple = true
+			var flatPos: I64 = 0
+			var headWOff: I64 = 0
+			var bodyWOff: I64 = 0
+			var footWOff: I64 = 0
+			var totalCellBytes: I64 = 0
+			var totalCellCols: I64 = 0
+
+			if self.hasHeaders {
+				headWOff = flatPos
+				let rawLen = self.headers.Len()
+				var hc: I64 = 0
+				for hc < numCols {
+					let cellText = if hc < rawLen { self.headers[hc] } else { "" }
+					let w = ScanSimpleCellWidth(cellText)
+					if w < 0 {
+						allSimple = false
+						break
+					}
+					flatWidthsArr[flatPos] = w
+					flatPos += 1
+					totalCellBytes += cellText.Len()
+					totalCellCols += w
+					if w > colWidthsArr[hc] {
+						colWidthsArr[hc] = w
+					}
+					hc += 1
+				}
+			}
+			if allSimple {
+				bodyWOff = flatPos
+				var ri: I64 = 0
+				for ri < numBody {
+					let row = self.rows[ri]
+					let rawLen = row.Len()
+					var rc: I64 = 0
+					for rc < numCols {
+						let cellText = if rc < rawLen { row[rc] } else { "" }
+						let w = ScanSimpleCellWidth(cellText)
+						if w < 0 {
+							allSimple = false
+							break
+						}
+						flatWidthsArr[flatPos] = w
+						flatPos += 1
+						totalCellBytes += cellText.Len()
+						totalCellCols += w
+						if w > colWidthsArr[rc] {
+							colWidthsArr[rc] = w
+						}
+						rc += 1
+					}
+					if !allSimple {
+						break
+					}
+					ri += 1
+				}
+			}
+			if allSimple && self.hasFooter {
+				footWOff = flatPos
+				let rawLen = self.footer.Len()
+				var fc: I64 = 0
+				for fc < numCols {
+					let cellText = if fc < rawLen { self.footer[fc] } else { "" }
+					let w = ScanSimpleCellWidth(cellText)
+					if w < 0 {
+						allSimple = false
+						break
+					}
+					flatWidthsArr[flatPos] = w
+					flatPos += 1
+					totalCellBytes += cellText.Len()
+					totalCellCols += w
+					if w > colWidthsArr[fc] {
+						colWidthsArr[fc] = w
+					}
+					fc += 1
+				}
+			}
+			if allSimple {
+				if self.style == .Markdown {
+					var mc: I64 = 0
+					for mc < numCols {
+						let minW: I64 = if alignsArr[mc] == 1u8 { 5 } else { 4 }
+						if colWidthsArr[mc] < minW {
+							colWidthsArr[mc] = minW
+						}
+						mc += 1
+					}
+				}
+				self.EmitSimpleTableInto(
+					var out,
+					colWidthsArr[0..numCols],
+					alignsArr[0..numCols],
+					flatWidthsArr[0..flatPos],
+					headWOff,
+					bodyWOff,
+					footWOff,
+					totalCellBytes,
+					totalCellCols,
+				)
+				return
+			}
+		}
+
+		let colWidths = List[I64].WithCapacity(numCols)
+		let aligns = List[U8].WithCapacity(numCols)
+		var c: I64 = 0
+		for c < numCols {
+			colWidths.Push(0)
+			aligns.Push(AlignToCode(self.AlignForCol(c)))
+			c += 1
+		}
+
+		// Heap fast path for large simple tables (> 32 cols or > 512 cells).
+		var allSimple = self.maxColWidths.Len() == 0
+		let flatWidths = if allSimple {
+			List[I64].WithCapacity(totalCells)
+		} else {
+			List[I64].New()
+		}
+		var headWOff: I64 = 0
+		var bodyWOff: I64 = 0
+		var footWOff: I64 = 0
+		var totalCellBytes: I64 = 0
+		var totalCellCols: I64 = 0
+		if allSimple {
+			if self.hasHeaders {
+				headWOff = flatWidths.Len()
+				let rawLen = self.headers.Len()
+				var hc: I64 = 0
+				for hc < numCols {
+					let cellText = if hc < rawLen { self.headers[hc] } else { "" }
+					let w = ScanSimpleCellWidth(cellText)
+					if w < 0 {
+						allSimple = false
+						break
+					}
+					flatWidths.Push(w)
+					totalCellBytes += cellText.Len()
+					totalCellCols += w
+					if w > colWidths[hc] {
+						colWidths.Set(hc, w)
+					}
+					hc += 1
+				}
+			}
+			if allSimple {
+				bodyWOff = flatWidths.Len()
+				var ri: I64 = 0
+				for ri < numBody {
+					let row = self.rows[ri]
+					let rawLen = row.Len()
+					var rc: I64 = 0
+					for rc < numCols {
+						let cellText = if rc < rawLen { row[rc] } else { "" }
+						let w = ScanSimpleCellWidth(cellText)
+						if w < 0 {
+							allSimple = false
+							break
+						}
+						flatWidths.Push(w)
+						totalCellBytes += cellText.Len()
+						totalCellCols += w
+						if w > colWidths[rc] {
+							colWidths.Set(rc, w)
+						}
+						rc += 1
+					}
+					if !allSimple {
+						break
+					}
+					ri += 1
+				}
+			}
+			if allSimple && self.hasFooter {
+				footWOff = flatWidths.Len()
+				let rawLen = self.footer.Len()
+				var fc: I64 = 0
+				for fc < numCols {
+					let cellText = if fc < rawLen { self.footer[fc] } else { "" }
+					let w = ScanSimpleCellWidth(cellText)
+					if w < 0 {
+						allSimple = false
+						break
+					}
+					flatWidths.Push(w)
+					totalCellBytes += cellText.Len()
+					totalCellCols += w
+					if w > colWidths[fc] {
+						colWidths.Set(fc, w)
+					}
+					fc += 1
+				}
+			}
+		}
+
+		if allSimple {
+			if self.style == .Markdown {
+				var mc: I64 = 0
+				for mc < numCols {
+					let minW: I64 = if aligns[mc] == 1u8 { 5 } else { 4 }
+					if colWidths[mc] < minW {
+						colWidths.Set(mc, minW)
+					}
+					mc += 1
+				}
+			}
+			self.EmitSimpleTableInto(
+				var out,
+				colWidths.AsSlice(),
+				aligns.AsSlice(),
+				flatWidths.AsSlice(),
+				headWOff,
+				bodyWOff,
+				footWOff,
+				totalCellBytes,
+				totalCellCols,
+			)
+			return
+		}
+
+		// Reset colWidths for full prepared path (handles multiline, tabs, truncation, unclosed SGR).
+		var rc: I64 = 0
+		for rc < numCols {
+			colWidths.Set(rc, 0)
+			rc += 1
+		}
+
+		var prefHead: ?PreparedRow = .None
+		if self.hasHeaders {
+			let hr = self.PrepareRowCells(self.headers, numCols)
+			Table.UpdateColWidths(colWidths, hr)
+			prefHead = .Some(hr)
+		}
+
+		let prepRows = List[PreparedRow].WithCapacity(numBody)
+		for r in self.rows {
+			let pr = self.PrepareRowCells(r, numCols)
+			Table.UpdateColWidths(colWidths, pr)
+			prepRows.Push(pr)
+		}
+
+		var prefFoot: ?PreparedRow = .None
+		if self.hasFooter {
+			let fr = self.PrepareRowCells(self.footer, numCols)
+			Table.UpdateColWidths(colWidths, fr)
+			prefFoot = .Some(fr)
+		}
+
+		if self.style == .Markdown {
+			var mc: I64 = 0
+			for mc < numCols {
+				let minW: I64 = if aligns[mc] == 1u8 { 5 } else { 4 }
+				if colWidths[mc] < minW {
+					colWidths.Set(mc, minW)
+				}
+				mc += 1
+			}
+		}
+
+		self.EmitPreparedTableInto(var out, prefHead, prepRows, prefFoot, colWidths.AsSlice(), aligns.AsSlice())
+	}
+
+	/// Renders the table into a multi-line formatted string (without a trailing newline).
+	/// Returns `""` if the table has zero columns or no content.
+	pub fun Render(self) -> String {
+		var out: List[U8] = []
+		self.RenderInto(var out)
+		if out.Len() == 0 {
+			return ""
+		}
+		String.FromBytes(out.AsSlice())
+	}
+
+	/// Alias for `Render()`, allowing `Table` to format directly via `.ToString()`.
+	pub fun ToString(self) -> String {
+		self.Render()
+	}
+}
+
+/// Quick helper that formats `headers` and `rows` using the default `Table` settings (`Style.Ascii`).
+pub fun Format(headers: List[String], rows: List[List[String]]) -> String {
+	var tbl = Table.New()
+	if headers.Len() > 0 {
+		tbl.SetHeaders(headers)
+	}
+	tbl.AddRows(rows)
+	tbl.Render()
+}

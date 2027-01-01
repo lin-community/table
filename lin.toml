@@ -1,6 +1,6 @@
 [package]
 name = "table"
-version = "0.1.10"
+version = "0.1.11"
 lin = ">=0.22.0"
 entry = "src"
 description = "Zero-dependency terminal table formatter with ANSI-aware CJK visual width alignment and multiple border styles."

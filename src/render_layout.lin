@@ -1,0 +1,320 @@
+//! Bordered, Markdown, and Compact full-table byte layout emitters for `Table`.
+
+def Table {
+	fun EmitSimpleTableInto(
+		self,
+		var out: List[U8],
+		colWidths: Slice[I64],
+		aligns: Slice[U8],
+		flatWidths: Slice[I64],
+		headWOff: I64,
+		bodyWOff: I64,
+		footWOff: I64,
+		totalCellBytes: I64,
+		totalCellCols: I64,
+	) {
+		let numCols = colWidths.Len()
+		let numBody = self.rows.Len()
+		var sumColW: I64 = 0
+		var c: I64 = 0
+		for c < numCols {
+			sumColW += colWidths[c]
+			c += 1
+		}
+		let totalGridRows = numBody + (if self.hasHeaders { 1 } else { 0 }) + (if self.hasFooter { 1 } else { 0 })
+		let b = BorderForStyle(self.style)
+		let vertBytesLen = if self.style == .Compact {
+			0
+		} else {
+			b.vert.Len()
+		}
+		let horizBytesLen = b.horiz.Len()
+		let borderLineBytes = (numCols + 1) * vertBytesLen + (sumColW + numCols * self.padding * 2) * horizBytesLen + 1
+		var numBorderLines: I64 = 0
+		if self.style == .Markdown {
+			numBorderLines = 1
+		} else if self.style != .Compact {
+			numBorderLines = 2
+			if self.hasHeaders && (numBody > 0 || self.hasFooter) {
+				numBorderLines += 1
+			}
+			if self.hasFooter && numBody > 0 {
+				numBorderLines += 1
+			}
+			if self.rowSeparator && numBody > 1 {
+				numBorderLines += numBody - 1
+			}
+		}
+		let rowPadAndBorder = totalGridRows * (numCols * self.padding * 2 + (numCols + 1) * vertBytesLen + 1)
+		let extraPadCols = sumColW * totalGridRows - totalCellCols
+		let estBytes = totalCellBytes + (if extraPadCols > 0 { extraPadCols } else { 0 }) + rowPadAndBorder +
+			numBorderLines * borderLineBytes + 32
+
+		out.Clear()
+		out.Reserve(estBytes)
+
+		if self.style == .Markdown {
+			if self.hasHeaders {
+				self.EmitSimpleRowBytes(out, self.headers, flatWidths, headWOff, colWidths, aligns, "|", false)
+			} else {
+				self.EmitEmptyMarkdownHeaderBytes(out, colWidths)
+			}
+			out.Push(b'\n')
+			self.AppendMarkdownAlignLineBytes(out, colWidths, aligns)
+			var ri: I64 = 0
+			for ri < numBody {
+				out.Push(b'\n')
+				self.EmitSimpleRowBytes(
+					out,
+					self.rows[ri],
+					flatWidths,
+					bodyWOff + ri * numCols,
+					colWidths,
+					aligns,
+					"|",
+					false,
+				)
+				ri += 1
+			}
+			if self.hasFooter {
+				out.Push(b'\n')
+				self.EmitSimpleRowBytes(out, self.footer, flatWidths, footWOff, colWidths, aligns, "|", false)
+			}
+			return
+		}
+		if self.style == .Compact {
+			var wrote = false
+			if self.hasHeaders {
+				self.EmitSimpleRowBytes(out, self.headers, flatWidths, headWOff, colWidths, aligns, "", true)
+				wrote = true
+			}
+			var ri: I64 = 0
+			for ri < numBody {
+				if wrote {
+					out.Push(b'\n')
+				}
+				self.EmitSimpleRowBytes(
+					out,
+					self.rows[ri],
+					flatWidths,
+					bodyWOff + ri * numCols,
+					colWidths,
+					aligns,
+					"",
+					true,
+				)
+				wrote = true
+				ri += 1
+			}
+			if self.hasFooter {
+				if wrote {
+					out.Push(b'\n')
+				}
+				self.EmitSimpleRowBytes(out, self.footer, flatWidths, footWOff, colWidths, aligns, "", true)
+			}
+			return
+		}
+
+		AppendHorizontalBorderBytes(out, colWidths, self.padding, b.topLeft, b.topMid, b.topRight, b.horizKind, b.horiz)
+		if self.hasHeaders {
+			out.Push(b'\n')
+			self.EmitSimpleRowBytes(out, self.headers, flatWidths, headWOff, colWidths, aligns, b.vert, false)
+			if numBody > 0 || self.hasFooter {
+				out.Push(b'\n')
+				AppendHorizontalBorderBytes(
+					out,
+					colWidths,
+					self.padding,
+					b.midLeft,
+					b.midMid,
+					b.midRight,
+					b.horizKind,
+					b.horiz,
+				)
+			}
+		}
+		var rIdx: I64 = 0
+		for rIdx < numBody {
+			if rIdx > 0 && self.rowSeparator {
+				out.Push(b'\n')
+				AppendHorizontalBorderBytes(
+					out,
+					colWidths,
+					self.padding,
+					b.midLeft,
+					b.midMid,
+					b.midRight,
+					b.horizKind,
+					b.horiz,
+				)
+			}
+			out.Push(b'\n')
+			self.EmitSimpleRowBytes(
+				out,
+				self.rows[rIdx],
+				flatWidths,
+				bodyWOff + rIdx * numCols,
+				colWidths,
+				aligns,
+				b.vert,
+				false,
+			)
+			rIdx += 1
+		}
+		if self.hasFooter {
+			if numBody > 0 {
+				out.Push(b'\n')
+				AppendHorizontalBorderBytes(
+					out,
+					colWidths,
+					self.padding,
+					b.midLeft,
+					b.midMid,
+					b.midRight,
+					b.horizKind,
+					b.horiz,
+				)
+			}
+			out.Push(b'\n')
+			self.EmitSimpleRowBytes(out, self.footer, flatWidths, footWOff, colWidths, aligns, b.vert, false)
+		}
+		out.Push(b'\n')
+		AppendHorizontalBorderBytes(out, colWidths, self.padding, b.botLeft, b.botMid, b.botRight, b.horizKind, b.horiz)
+	}
+
+	fun EstimatePreparedBytes(self, colWidths: Slice[I64], numBodyRows: I64) -> I64 {
+		var rowEst: I64 = 16
+		var c: I64 = 0
+		for c < colWidths.Len() {
+			rowEst += colWidths[c] * 3 + self.padding * 2 + 4
+			c += 1
+		}
+		var totalRows = numBodyRows + 3
+		if self.hasHeaders {
+			totalRows += 2
+		}
+		if self.hasFooter {
+			totalRows += 2
+		}
+		if self.rowSeparator && numBodyRows > 1 {
+			totalRows += numBodyRows - 1
+		}
+		rowEst * totalRows
+	}
+
+	fun EmitPreparedTableInto(
+		self,
+		var out: List[U8],
+		prefHead: ?PreparedRow,
+		prepRows: List[PreparedRow],
+		prefFoot: ?PreparedRow,
+		cwSlice: Slice[I64],
+		alSlice: Slice[U8],
+	) {
+		out.Clear()
+		out.Reserve(self.EstimatePreparedBytes(cwSlice, prepRows.Len()))
+
+		if self.style == .Markdown {
+			if let .Some(hr) = prefHead {
+				self.EmitPreparedRowBytes(out, hr, cwSlice, alSlice, "|", false)
+			} else {
+				self.EmitEmptyMarkdownHeaderBytes(out, cwSlice)
+			}
+			out.Push(b'\n')
+			self.AppendMarkdownAlignLineBytes(out, cwSlice, alSlice)
+			for pr in prepRows {
+				out.Push(b'\n')
+				self.EmitPreparedRowBytes(out, pr, cwSlice, alSlice, "|", false)
+			}
+			if let .Some(fr) = prefFoot {
+				out.Push(b'\n')
+				self.EmitPreparedRowBytes(out, fr, cwSlice, alSlice, "|", false)
+			}
+			return
+		}
+
+		if self.style == .Compact {
+			var wrote = false
+			if let .Some(hr) = prefHead {
+				self.EmitPreparedRowBytes(out, hr, cwSlice, alSlice, "", true)
+				wrote = true
+			}
+			for pr in prepRows {
+				if wrote {
+					out.Push(b'\n')
+				}
+				self.EmitPreparedRowBytes(out, pr, cwSlice, alSlice, "", true)
+				wrote = true
+			}
+			if let .Some(fr) = prefFoot {
+				if wrote {
+					out.Push(b'\n')
+				}
+				self.EmitPreparedRowBytes(out, fr, cwSlice, alSlice, "", true)
+			}
+			return
+		}
+
+		let b = BorderForStyle(self.style)
+		AppendHorizontalBorderBytes(out, cwSlice, self.padding, b.topLeft, b.topMid, b.topRight, b.horizKind, b.horiz)
+
+		if let .Some(hr) = prefHead {
+			out.Push(b'\n')
+			self.EmitPreparedRowBytes(out, hr, cwSlice, alSlice, b.vert, false)
+			if prepRows.Len() > 0 || self.hasFooter {
+				out.Push(b'\n')
+				AppendHorizontalBorderBytes(
+					out,
+					cwSlice,
+					self.padding,
+					b.midLeft,
+					b.midMid,
+					b.midRight,
+					b.horizKind,
+					b.horiz,
+				)
+			}
+		}
+
+		var rIdx: I64 = 0
+		for rIdx < prepRows.Len() {
+			if rIdx > 0 && self.rowSeparator {
+				out.Push(b'\n')
+				AppendHorizontalBorderBytes(
+					out,
+					cwSlice,
+					self.padding,
+					b.midLeft,
+					b.midMid,
+					b.midRight,
+					b.horizKind,
+					b.horiz,
+				)
+			}
+			out.Push(b'\n')
+			self.EmitPreparedRowBytes(out, prepRows[rIdx], cwSlice, alSlice, b.vert, false)
+			rIdx += 1
+		}
+
+		if let .Some(fr) = prefFoot {
+			if prepRows.Len() > 0 {
+				out.Push(b'\n')
+				AppendHorizontalBorderBytes(
+					out,
+					cwSlice,
+					self.padding,
+					b.midLeft,
+					b.midMid,
+					b.midRight,
+					b.horizKind,
+					b.horiz,
+				)
+			}
+			out.Push(b'\n')
+			self.EmitPreparedRowBytes(out, fr, cwSlice, alSlice, b.vert, false)
+		}
+
+		out.Push(b'\n')
+		AppendHorizontalBorderBytes(out, cwSlice, self.padding, b.botLeft, b.botMid, b.botRight, b.horizKind, b.horiz)
+	}
+}
